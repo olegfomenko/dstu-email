@@ -1239,7 +1239,7 @@ It MUST contain the following 3 items (DER-sorted on encoding):
 | 2 | `attrType`   | 1.2.840.113549.1.9.4 (id-messageDigest)    |
 | 2 | `attrValues` | OCTET STRING(digest), 32 bytes             |
 
-## 5.6.4 Payload
+### 5.6.4 Payload
 
 Payload is the signed content of a message. The sender builds it and signs it in `SignedData`, while the recipient sees
 it only after decryption.
@@ -1313,7 +1313,7 @@ Each attachment (if present) is encrypted as `Kalyna-256/256-CFB(K_i, IV_i, file
 addition to `OuterEnvelope`. Each attachment MUST have an `AttachmentRef` entry in the `attachments` list of the message
 payload, where all additional information is defined (including `K_i` and `IV_i`).
 
-## 5.6 Sending protocol
+## 5.7 Sending protocol
 
 Assume the User has already established a TLS 1.3 session with the Server. Then, to send a message, the user runs the
 protocol below. Note that during the protocol, we generate any randomness of `n` bytes in the following way:
@@ -1381,7 +1381,7 @@ sequenceDiagram
     S -->> C: Accepted
 ```
 
-## 5.7 Receiving protocol
+## 5.8 Receiving protocol
 
 Assume the User has already established a TLS 1.3 session with the Server. Then, to receive a message, the user runs the
 protocol below. Note that the user MUST reject the message if any step or validation fails. By default, it is assumed
@@ -1445,11 +1445,10 @@ sequenceDiagram
 
 Attachments: `H(blob)` MUST equal `blobHash` before decryption; otherwise the attachment is rejected.
 
-## 5.8 Key derivation
+## 5.9 Key derivation
 
 According to `Dstu7564kdf` we leverage the KDF protocol on the basis of DSTU ISO/IEC 11770-3. The token computes it
-inside `C_DeriveKey`
-with `CKD_KUPYNA256_KDF`. Expect the same 32-byte KEK on the sender and the recipient side.
+inside `C_DeriveKey` with `CKD_KUPYNA256_KDF`. Expect the same 32-byte KEK on the sender and the recipient side.
 
 Using the private key `d` of one side and the public key `P` of another side we compute a shared secret `K = d·h·P`,
 where `h` is a cofactor (4 for the m = 257 curve). Taking `Z` as the x-coordinate of `K` and `ZZ` as `Z` in unsigned
@@ -1469,7 +1468,7 @@ The `keyInfo` is `{ id-dstu7624-wrap, NULL }`, the algorithm the KEK is for. The
 the same key pair gives a different KEK for every message. The `suppPubInfo` is the KEK length in bits as 4 bytes,
 `00 00 01 00` (256).
 
-## 5.9 Parameters
+## 5.10 Parameters
 
 | Parameter                      | Value                 |
 |--------------------------------|-----------------------|
