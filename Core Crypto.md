@@ -127,7 +127,7 @@ TBSCertificate ::= SEQUENCE {
 | basicConstraints                              | `cA = FALSE`                                                                                                                                                                               | `cA = FALSE`                                                                                                                                                                               | `cA = TRUE, pathLen = 0`                                                                                                                                                                   |
 | keyUsage                                      | `digitalSignature`, `nonRepudiation`                                                                                                                                                       | `keyAgreement`                                                                                                                                                                             | `keyCertSign`, `cRLSign`                                                                                                                                                                   |
 | subjectKeyIdentifier / authorityKeyIdentifier | Both                                                                                                                                                                                       | Both                                                                                                                                                                                       | Only SKI                                                                                                                                                                                   |
-| Other extensions                              | none allowed                                                                                                                                                                               | none allowed                                                                                                                                                                               | none allowed                                                                                                                                                                               
+| Other extensions                              | none allowed                                                                                                                                                                               | none allowed                                                                                                                                                                               | none allowed                                                                                                                                                                               |
 
 ## 4.3 Subject Key Identifier (SKI)
 
@@ -1447,7 +1447,8 @@ Attachments: `H(blob)` MUST equal `blobHash` before decryption; otherwise the at
 
 ## 5.8 Key derivation
 
-According to `Dstu7564kdf` we leverage the KDF protocol on the basis of DSTU ISO/IEC 11770-3. The token computes it inside `C_DeriveKey`
+According to `Dstu7564kdf` we leverage the KDF protocol on the basis of DSTU ISO/IEC 11770-3. The token computes it
+inside `C_DeriveKey`
 with `CKD_KUPYNA256_KDF`. Expect the same 32-byte KEK on the sender and the recipient side.
 
 Using the private key `d` of one side and the public key `P` of another side we compute a shared secret `K = d·h·P`,
