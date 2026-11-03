@@ -1445,9 +1445,9 @@ sequenceDiagram
 
 Attachments: `H(blob)` MUST equal `blobHash` before decryption; otherwise the attachment is rejected.
 
-## 5.8 Key derivation (`Dstu7564kdf`)
+## 5.8 Key derivation
 
-The `Dstu7564kdf` is the KDF protocol on the basis of DSTU ISO/IEC 11770-3. The token computes it inside `C_DeriveKey`
+According to `Dstu7564kdf` we leverage the KDF protocol on the basis of DSTU ISO/IEC 11770-3. The token computes it inside `C_DeriveKey`
 with `CKD_KUPYNA256_KDF`. Expect the same 32-byte KEK on the sender and the recipient side.
 
 Using the private key `d` of one side and the public key `P` of another side we compute a shared secret `K = d·h·P`,
