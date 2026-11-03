@@ -129,22 +129,40 @@ TBSCertificate ::= SEQUENCE {
 | subjectKeyIdentifier / authorityKeyIdentifier | Both                                                                                                                                                                                       | Both                                                                                                                                                                                       | Only SKI                                                                                                                                                                                   |
 | Other extensions                              | none allowed                                                                                                                                                                               | none allowed                                                                                                                                                                               | none allowed                                                                                                                                                                               
 
-## 4.3 UserID
+## 4.3 Subject Key Identifier (SKI)
+
+The SKI is a short identifier of a public key, carried in the certificate's `subjectKeyIdentifier` extension (RFC 5280
+§4.2.1.2).
+
+```asn1
+SubjectKeyIdentifier ::= KeyIdentifier
+KeyIdentifier        ::= OCTET STRING
+```
+
+The SKI is the Kupyna-256 hash of the content of the `subjectPublicKey` BIT STRING, without the unused-bits byte. For
+the m = 257 curve:
+
+```
+SKI = Kupyna-256( DER( OCTET STRING(subjectPublicKey without first byte) ) )
+```
+
+## 4.4 UserID
 
 ```
 UserID = Kupyna-256( DER( SK_sig.subjectPublicKeyInfo ) )
 ```
 
 32 bytes. Text form: base32, lowercase, no padding. The UserID is permanent for a person; a new token means a new
-UserID. The enc cert carries the same UserID in its subject; the CA signature binds both keys to one identity.
+UserID. The encryption certificate carries the same UserID in its subject; the CA signature binds both keys to one
+identity.
 
-## 4.4 CA
+## 4.5 CA
 
 The Certificate Authority key is stored inside a dedicated DIAMOND token and used only on an offline or isolated
 machine, only to issue user certificates and to sign Certificate Revocation Lists (CRLs). Clients pin the CA root
 certificate `CA_root` (shipped with the app).
 
-## 4.5 Certificate management
+## 4.6 Certificate management
 
 The server maps`UserID`to a triple `Cert_sig`, `Cert_enc`, and display name. The certificate is valid if and only if it
 is signed by the CA, is within its validity period, and known to the server. Certificate revocation is removal of the
