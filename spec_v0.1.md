@@ -6,6 +6,11 @@
     - [2.2 Other standards](#22-other-standards)
 - [3. Entities](#3-entities)
     - [3.1 Trust assumptions](#31-trust-assumptions)
+        - [3.1.1 User (and client app)](#311-user-and-client-app)
+        - [3.1.2 User's token](#312-users-token)
+        - [3.1.3 CA (and client app)](#313-ca-and-client-app)
+        - [3.1.4 CA's token](#314-cas-token)
+        - [3.1.5 Server](#315-server)
 - [4. Public Key Infrastructure](#4-public-key-infrastructure)
     - [4.1 Keys](#41-keys)
     - [4.2 Certificate profile](#42-certificate-profile)
@@ -140,7 +145,7 @@ Based on:
 
 ## 3.1 Trust assumptions
 
-### 3.1.1 User (client)
+### 3.1.1 User (and client app)
 
 **Trusted for**:
 
@@ -195,7 +200,7 @@ Based on:
 - Binding the identity and its pair of keys to the one `UserID`;
 - Holding a security-officer PIN of every token ([5.2.2](#522-initialize-new-token-inittoken)), which allows
   re-initializing or unblocking a token;
-- During the call of  `InitToken` and setting both PINs, do observe and store user's PIN as
+- During the call of  `InitToken` and setting both PINs, do observe, but not store, user's PIN as
   typed ([5.2.2](#522-initialize-new-token-inittoken));
 - Executing key generation on the user's token with the correct
   templates ([5.2.3](#523-generate-new-key-pair-generatekeypairusage));
@@ -216,8 +221,8 @@ Based on:
 **Trusted for**:
 
 - Being the single root of identity
-- Generating the ephemeral key and wrapping the challenge in POP([5.3.1](#531-proof-of-possession))
-- Same trust assumptions as for user's token ([3.1.2](#3.1.2-users-token))
+- Generating the ephemeral key and wrapping the challenge in POP ([5.3.1](#531-proof-of-possession))
+- Same trust assumptions as for user's token ([3.1.2](#312-users-token))
 
 **Not trusted for**:
 
