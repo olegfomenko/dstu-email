@@ -2,56 +2,61 @@
 
 - [1. Requirements](#1-requirements)
 - [2. Cryptography standards and protocols](#2-cryptography-standards-and-protocols)
-  - [2.1 UA standards register](#21-ua-standards-register)
-  - [2.2 Other standards](#22-other-standards)
+    - [2.1 UA standards register](#21-ua-standards-register)
+    - [2.2 Other standards](#22-other-standards)
 - [3. Entities](#3-entities)
+    - [3.1 Trust assumptions](#31-trust-assumptions)
 - [4. Public Key Infrastructure](#4-public-key-infrastructure)
-  - [4.1 Keys](#41-keys)
-  - [4.2 Certificate profile](#42-certificate-profile)
-  - [4.3 Subject Key Identifier (SKI)](#43-subject-key-identifier-ski)
-  - [4.4 UserID](#44-userid)
-  - [4.5 CA](#45-ca)
-  - [4.6 Certificate management](#46-certificate-management)
+    - [4.1 Keys](#41-keys)
+    - [4.2 Certificate profile](#42-certificate-profile)
+    - [4.3 Subject Key Identifier (SKI)](#43-subject-key-identifier-ski)
+    - [4.4 UserID](#44-userid)
+    - [4.5 CA](#45-ca)
+    - [4.6 Certificate management](#46-certificate-management)
 - [5. Cryptographic Protocols](#5-cryptographic-protocols)
-  - [5.1 Overview](#51-overview)
-    - [5.1.1 Time](#511-time)
-  - [5.2 Token interface (PKCS #11)](#52-token-interface-pkcs-11)
-    - [5.2.1 Session](#521-session)
-    - [5.2.2 Initialize new token `InitToken`](#522-initialize-new-token-inittoken)
-    - [5.2.3 Generate new key pair `GenerateKeyPair(usage)`](#523-generate-new-key-pair-generatekeypairusage)
-    - [5.2.4 Generate new ephemeral key `GenerateEphemeral`](#524-generate-new-ephemeral-key-generateephemeral)
-    - [5.2.5 Search for the key `FindKey(keyClass, id)`](#525-search-for-the-key-findkeykeyclass-id)
-    - [5.2.6 Get public key by object `PublicPoint(hPublicKey)`](#526-get-public-key-by-object-publicpointhpublickey)
-    - [5.2.7 Destroy key (object) `Destroy(hObject)`](#527-destroy-key-object-destroyhobject)
-    - [5.2.8 Sign message `Sign(hash)`](#528-sign-message-signhash)
-    - [5.2.9 Derive key encryption key `DeriveKEK(hPrivate, point, sharedInfo, role)`](#529-derive-key-encryption-key-derivekekhprivate-point-sharedinfo-role)
-    - [5.2.10 Get random bytes `Random(n)`](#5210-get-random-bytes-randomn)
-    - [5.2.11 Import content encryption key `ImportCEK(cek)`](#5211-import-content-encryption-key-importcekcek)
-    - [5.2.12 Wrap content encryption key `WrapCEK(hKek, hCek)`](#5212-wrap-content-encryption-key-wrapcekhkek-hcek)
-    - [5.2.13 Unwrap content encryption key `UnwrapCEK(hKek, wrapped)`](#5213-unwrap-content-encryption-key-unwrapcekhkek-wrapped)
-    - [5.2.14 Save certificate after it was issued `StoreCertificate(usage, cert)`](#5214-save-certificate-after-it-was-issued-storecertificateusage-cert)
-    - [5.2.15 Read saved certificates `ReadCertificates`](#5215-read-saved-certificates-readcertificates)
-  - [5.3 Token initialization](#53-token-initialization)
-    - [5.3.1 Proof of possession](#531-proof-of-possession)
-    - [5.3.2 Initialization](#532-initialization)
-  - [5.4 Revocation](#54-revocation)
-  - [5.5 Authentication](#55-authentication)
-  - [5.6 Message structure](#56-message-structure)
-    - [5.6.1 OuterEnvelope](#561-outerenvelope)
-    - [5.6.2 EnvelopedData](#562-envelopeddata)
-    - [5.6.3 SignedData](#563-signeddata)
-    - [5.6.4 Payload](#564-payload)
-    - [5.6.5 Attachments](#565-attachments)
-  - [5.7 Sending protocol](#57-sending-protocol)
-  - [5.8 Receiving protocol](#58-receiving-protocol)
-    - [5.8.1 Verification order](#581-verification-order)
-  - [5.9 Key derivation](#59-key-derivation)
-  - [5.10 Parameters and constants](#510-parameters-and-constants)
-    - [5.10.1 Sizes and times](#5101-sizes-and-times)
-    - [5.10.2 Object identifiers](#5102-object-identifiers)
-    - [5.10.3 Strings and labels](#5103-strings-and-labels)
-    - [5.10.4 Fixed field values](#5104-fixed-field-values)
-    - [5.10.5 PKCS #11 constants (sisp11 v1.12, `pkcs11t-ua.h`)](#5105-pkcs-11-constants-sisp11-v112-pkcs11t-uah)
+    - [5.1 Overview](#51-overview)
+        - [5.1.1 Time](#511-time)
+    - [5.2 Token interface (PKCS #11)](#52-token-interface-pkcs-11)
+        - [5.2.1 Session](#521-session)
+        - [5.2.2 Initialize new token `InitToken`](#522-initialize-new-token-inittoken)
+        - [5.2.3 Generate new key pair `GenerateKeyPair(usage)`](#523-generate-new-key-pair-generatekeypairusage)
+        - [5.2.4 Generate new ephemeral key `GenerateEphemeral`](#524-generate-new-ephemeral-key-generateephemeral)
+        - [5.2.5 Search for the key `FindKey(keyClass, id)`](#525-search-for-the-key-findkeykeyclass-id)
+        - [5.2.6 Get public key by object
+          `PublicPoint(hPublicKey)`](#526-get-public-key-by-object-publicpointhpublickey)
+        - [5.2.7 Destroy key (object) `Destroy(hObject)`](#527-destroy-key-object-destroyhobject)
+        - [5.2.8 Sign message `Sign(hash)`](#528-sign-message-signhash)
+        - [5.2.9 Derive key encryption key
+          `DeriveKEK(hPrivate, point, sharedInfo, role)`](#529-derive-key-encryption-key-derivekekhprivate-point-sharedinfo-role)
+        - [5.2.10 Get random bytes `Random(n)`](#5210-get-random-bytes-randomn)
+        - [5.2.11 Import content encryption key `ImportCEK(cek)`](#5211-import-content-encryption-key-importcekcek)
+        - [5.2.12 Wrap content encryption key `WrapCEK(hKek, hCek)`](#5212-wrap-content-encryption-key-wrapcekhkek-hcek)
+        - [5.2.13 Unwrap content encryption key
+          `UnwrapCEK(hKek, wrapped)`](#5213-unwrap-content-encryption-key-unwrapcekhkek-wrapped)
+        - [5.2.14 Save certificate after it was issued
+          `StoreCertificate(usage, cert)`](#5214-save-certificate-after-it-was-issued-storecertificateusage-cert)
+        - [5.2.15 Read saved certificates `ReadCertificates`](#5215-read-saved-certificates-readcertificates)
+    - [5.3 Token initialization](#53-token-initialization)
+        - [5.3.1 Proof of possession](#531-proof-of-possession)
+        - [5.3.2 Initialization](#532-initialization)
+    - [5.4 Revocation](#54-revocation)
+    - [5.5 Authentication](#55-authentication)
+    - [5.6 Message structure](#56-message-structure)
+        - [5.6.1 OuterEnvelope](#561-outerenvelope)
+        - [5.6.2 EnvelopedData](#562-envelopeddata)
+        - [5.6.3 SignedData](#563-signeddata)
+        - [5.6.4 Payload](#564-payload)
+        - [5.6.5 Attachments](#565-attachments)
+    - [5.7 Sending protocol](#57-sending-protocol)
+    - [5.8 Receiving protocol](#58-receiving-protocol)
+        - [5.8.1 Verification order](#581-verification-order)
+    - [5.9 Key derivation](#59-key-derivation)
+    - [5.10 Parameters and constants](#510-parameters-and-constants)
+        - [5.10.1 Sizes and times](#5101-sizes-and-times)
+        - [5.10.2 Object identifiers](#5102-object-identifiers)
+        - [5.10.3 Strings and labels](#5103-strings-and-labels)
+        - [5.10.4 Fixed field values](#5104-fixed-field-values)
+        - [5.10.5 PKCS #11 constants (sisp11 v1.12, `pkcs11t-ua.h`)](#5105-pkcs-11-constants-sisp11-v112-pkcs11t-uah)
 
 # 1. Requirements
 
@@ -125,20 +130,134 @@ Based on:
 
 # 3. Entities
 
-| Entity        | Role                                                                                                                                                                                                                                                                                          | Trust                                                                                                                                                                                                                                |
-|---------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| User + Token  | DIAMOND 2000 holds 2 private keys; performs signing, DH, KDF, and key wrapping                                                                                                                                                                                                                | Trusted for their own messages                                                                                                                                                                                                       |
-| Client        | App on Windows / Android; drives the token, does hashing and bulk encryption                                                                                                                                                                                                                  | Trusted while in use                                                                                                                                                                                                                 |
-| Administrator | Initializes tokens, verifies the person, approves registration ([5.3](#53-token-initialization)) and revocation ([5.4](#54-revocation))                                                                                                                                                       | Trusted for identity binding                                                                                                                                                                                                         |
-| CA            | Issues user certificates ([5.3.2](#532-initialization))                                                                                                                                                                                                                                       | Trusted root; key held offline on a dedicated token                                                                                                                                                                                  |
-| Server        | One central service with two functions: **mailbox** (authenticates users ([5.5](#55-authentication)), stores and routes ciphertext, enforces TTL) and **directory** (keeps the set of active certificates; a certificate is valid only while it is listed, [4.6](#46-certificate-management)) | Untrusted for confidentiality and integrity of messages and for authenticity of certificates (verified against the CA). Trusted for availability, deletion, and keeping the directory exact, including removing revoked certificates |
+| Entity                | Role                                                                                                                                                                                                                                                                                          | Trust                                                                                                                    |
+|-----------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|--------------------------------------------------------------------------------------------------------------------------|
+| User (and client app) | The person and the app on Windows / Android that drives their token: composes, hashes, encrypts and decrypts with host-held keys, validates certificates, talks to the server ([5.7](#57-sending-protocol), [5.8](#58-receiving-protocol))                                                    | Trusted for their own messages; the app is trusted while in use                                                          |
+| User's token          | DIAMOND 2000 holding `SK_sig` and `SK_enc`; performs signing, DH, KDF and key wrapping ([5.2](#52-token-interface-pkcs-11))                                                                                                                                                                   | Trusted to keep the keys and to run the DSTU algorithms correctly                                                        |
+| CA (and client app)   | The operator and the app that verifies the person, initializes tokens, enrolls users ([5.3](#53-token-initialization)), issues certificates and CRLs ([5.4](#54-revocation))                                                                                                                  | Trusted for identity binding; the app is trusted during enrollment                                                       |
+| CA's token            | DIAMOND 2000 holding the CA key; signs certificates and CRLs, plays the sender in POP ([5.3.1](#531-proof-of-possession)); used offline ([4.5](#45-ca))                                                                                                                                       | Trusted root                                                                                                             |
+| Server                | One central service with two functions: **mailbox** (authenticates users ([5.5](#55-authentication)), stores and routes ciphertext, enforces TTL) and **directory** (keeps the set of active certificates; a certificate is valid only while it is listed, [4.6](#46-certificate-management)) | Untrusted for content and for certificate authenticity; trusted for availability, deletion, directory exactness and time |
+
+## 3.1 Trust assumptions
+
+### 3.1.1 User (client)
+
+**Trusted for**:
+
+- The user is identified by their token (R2) and is trusted to keep their PIN
+  secret and to plug the token only into a device they trust;
+- Performing cryptographic operations, including: hashing, payload encryption and decryption with CEK, blobs encryption
+  and decryption;
+- DER parsing and validation ([5.8](#58-receiving-protocol));
+- Certificate path validation to the pinned `CA_root` ([4.5](#45-ca)) and signature verification;
+- Generating half of the randomness combiner ([5.7](#57-sending-protocol));
+- Wiping secrets after use;
+- Knowing the server's TLS certificate in advance ([5.5](#55-authentication));
+- Applying the time offset learned from the server ([5.1.1](#511-time)).
+
+**Not trusted for**:
+
+- Storing persistent secrets and local copies of the messages.
+
+**If compromised**:
+
+- The attacker reads every message processed while the compromise lasts, learns the PIN as typed, and
+  can drive the token while it is plugged in and logged in. The private keys themselves stay in the token (R3).
+
+### 3.1.2 User's token
+
+**Trusted for**:
+
+- Generating secrets (`SK_sig` and `SK_enc` ) inside the token and never releasing them (
+  R3, [5.2.3](#523-generate-new-key-pair-generatekeypairusage));
+- Generating randomness alone for the ephemeral key `e` ([5.2.4](#524-generate-new-ephemeral-key-generateephemeral)) and
+  the DSTU 4145 signature nonce ([5.2.8](#528-sign-message-signhash))
+- Rejecting invalid EC points and another data;
+- The correctness of its DSTU implementations, backed by the SSSCIP expert conclusion (R10).
+
+**Not trusted for**:
+
+- Knowing where its secret keys came from;
+- Knowing the content it signs;
+
+**If compromised**:
+
+- The attacker reads the user's mailbox and signs as the user until the certificates are removed from the
+  directory ([5.4](#54-revocation)).
+- Key loss is not recovered (R8).
+
+### 3.1.3 CA (and client app)
+
+**Trusted for**:
+
+- Issuing certificate only for the verified identity via person's identity document and initialization
+  protocol ([5.3](#53-token-initialization))
+- Binding the identity and its pair of keys to the one `UserID`;
+- Holding a security-officer PIN of every token ([5.2.2](#522-initialize-new-token-inittoken)), which allows
+  re-initializing or unblocking a token;
+- During the call of  `InitToken` and setting both PINs, do observe and store user's PIN as
+  typed ([5.2.2](#522-initialize-new-token-inittoken));
+- Executing key generation on the user's token with the correct
+  templates ([5.2.3](#523-generate-new-key-pair-generatekeypairusage));
+- Revoking keys ([5.4](#54-revocation)).
+
+**Not trusted for**:
+
+- Message content, which it never holds the keys for.
+
+**If compromised**:
+
+- The attacker can enroll a false identity, learn user PINs as typed, substitute a key pair of their own
+  making for a user's keys at enrollment (and so later read that user's messages and sign as them), and unblock a stolen
+  token with its security-officer PIN. Issuing certificates still needs the CA's token.
+
+### 3.1.4 CA's token
+
+**Trusted for**:
+
+- Being the single root of identity
+- Generating the ephemeral key and wrapping the challenge in POP([5.3.1](#531-proof-of-possession))
+- Same trust assumptions as for user's token ([3.1.2](#3.1.2-users-token))
+
+**Not trusted for**:
+
+- Message content or availability. The CA's token is offline during normal operation.
+
+**If compromised**:
+
+- The attacker can issue certificates for any `UserID`, impersonate any user to senders and recipients, and revoke
+  anyone. Because the root is pinned in the app, recovery requires an app update.
+
+### 3.1.5 Server
+
+**Trusted for**:
+
+- Availability of the mailbox and the directory;
+- Storing and deleting (after the TTL) messages, attachments;
+- Keeping the directory exact, including removing revoked certificates;
+- Authenticating every user before accepting a submission and issuing fresh nonces ([5.5](#55-authentication));
+- Exposing the TLS endpoint the client knows in advance ([5.5](#55-authentication));
+- Time ([5.1.1](#511-time));
+- Non-disclosure of messages metadata to third-parties and non-recipients.
+
+**Not trusted for**:
+
+- Confidentiality, integrity or authorship of messages, which are protected end to end
+  ([5.6.3](#563-signeddata));
+- Authenticity of certificates, which clients verify against the pinned CA;
+
+**If compromised**:
+
+- The attacker reads all metadata, withholds or delays messages, keeps a revoked certificate listed,
+  re-delivers a stored message to its recipients, and shifts the clock used for the TTL and skew checks within the
+  bounds the clients accept. Message content and authorship stay protected.
 
 # 4. Public Key Infrastructure
 
 ## 4.1 Keys
 
-Each user has two persistent key pairs on their token (generated as in
-[5.2.3](#523-generate-new-key-pair-generatekeypairusage)):
+Each user has two persistent key pairs on their token (generated as
+in [5.2.3](#523-generate-new-key-pair-generatekeypairusage)):
 
 | Key      | Token attributes (PKCS #11)             | X.509 keyUsage                       | Used for                                                                                                                                         |
 |----------|-----------------------------------------|--------------------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------|
