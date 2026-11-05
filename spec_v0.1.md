@@ -239,7 +239,7 @@ Based on:
 
 - Availability of the mailbox and the directory;
 - Storing and deleting (after the TTL) messages, attachments;
-- Keeping the directory exact, including removing revoked certificates;
+- Keeping the directory exact, including removing revoked and expired certificates;
 - Authenticating every user before accepting a submission and issuing fresh nonces ([5.5](#55-authentication));
 - Exposing the TLS endpoint the client knows in advance ([5.5](#55-authentication));
 - Time ([5.1.1](#511-time));
@@ -350,6 +350,11 @@ to the server. Certificate revocation is removal of the certificate from the ser
 server ([5.4](#54-revocation)). Only the CA can revoke certificates. The server is trusted to store a valid set of
 certificates. Clients take certificates and their presence from the directory over the authenticated session
 ([5.5](#55-authentication)).
+
+An expired certificate is not valid: the directory does not return it, the sender does not encrypt to it, and a message
+whose `Cert_sig` is expired at the time of the check fails check 5 ([5.8.1](#581-verification-order)). The same holds
+for `CA_root` ([4.5](#45-ca)). Renewal of user certificates and rotation of `CA_root` are implementation matters and
+are outside this document.
 
 # 5. Cryptographic Protocols
 
