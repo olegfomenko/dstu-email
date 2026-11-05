@@ -961,15 +961,18 @@ Server
 └─ blob_1 = Blob ciphertext bytes (Kalyna-256/256-CFB)
 ```
 
-### 5.6.1 OuterEnvelope
+The subsections below walk this structure from the outside in: 5.6.1 `OuterEnvelope`, 5.6.2 `EnvelopedData`,
+5.6.3 `SignedData`, 5.6.4 `Payload`; 5.6.5 describes the blobs.
 
-First, we define our custom identifiers:
+First, we define our custom identifiers, used by several structures below:
 
 ```asn1
 UserID ::= OCTET STRING (SIZE (32))
 MessageID ::= OCTET STRING (SIZE (16))
 BlobID ::= OCTET STRING (SIZE (16))
 ```
+
+### 5.6.1 OuterEnvelope
 
 On the server each message is represented via an **OuterEnvelope**:
 
@@ -990,6 +993,14 @@ OuterHeader ::= SEQUENCE {
   blobIds      SEQUENCE OF BlobID }
 ```
 
+| Field        | Value                                                                                                  |
+|--------------|--------------------------------------------------------------------------------------------------------|
+| `version`    | `1`                                                                                                    |
+| `suiteId`    | `1`                                                                                                    |
+| `messageId`  | `random(16)`                                                                                           |
+| `recipients` | every user that has a `RecipientEncryptedKey` in `EnvelopedData` (5.6.2), sender included              |
+| `blobIds`    | `AttachmentRef.blobId` of each attachment, in `index` order (5.6.4); empty if there are no attachments |
+
 where content is
 
 ```asn1
@@ -1000,7 +1011,12 @@ ContentInfo ::= SEQUENCE {
 ContentType ::= OBJECT IDENTIFIER
 ```
 
-actually a wrapper for `EnvelopedData`.
+actually a wrapper for `EnvelopedData`:
+
+| Field                 | Value                   |
+|-----------------------|-------------------------|
+| `content.contentType` | `id-envelopedData`      |
+| `content.content`     | `EnvelopedData` (5.6.2) |
 
 ```mermaid
 flowchart TB
@@ -1065,6 +1081,8 @@ RecipientInfo ::= CHOICE {
   
 ```
 
+##### KeyAgreeRecipientInfo
+
 ```asn1
 KeyAgreeRecipientInfo ::= SEQUENCE {
   version                 CMSVersion,
@@ -1079,6 +1097,8 @@ KeyAgreeRecipientInfo ::= SEQUENCE {
 |----------------|-------------------------------------------------------------------------------------------------|
 | `kari.version` | 3 (following UA RFC 5652)                                                                       |
 | `kari.ukm`     | 64 random bytes (additional entropy for KEK; also goes into `SharedInfo`, see "Key derivation") |
+
+##### OriginatorIdentifierOrKey
 
 ```asn1
 OriginatorIdentifierOrKey ::= CHOICE {
@@ -1095,6 +1115,8 @@ OriginatorPublicKey ::= SEQUENCE {
 |---------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | `kari.originator.originatorKey` | `algorithm = { Dstu4145WithDstu7564(256)pb, NULL }`; <br>`publicKey` = BIT STRING encapsulating an OCTET STRING with the compressed point `E` (33 bytes, little-endian) |
 
+##### KeyEncryptionAlgorithmIdentifier
+
 ```asn1
 KeyEncryptionAlgorithmIdentifier ::= AlgorithmIdentifier
 
@@ -1110,6 +1132,8 @@ KeyWrapAlgorithm ::= AlgorithmIdentifier
 | Field                         | Value                                                                                                                                           |
 |-------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------|
 | `kari.keyEncryptionAlgorithm` | `{ id-dhSinglePass-cofactorDH-Dstu7564kdf-scheme (1.2.804.2.1.1.1.1.3.7), parameters = { id-dstu7624-wrap (1.2.804.2.1.1.1.1.1.3.11), NULL } }` |
+
+##### RecipientEncryptedKeys
 
 ```asn1
 RecipientEncryptedKeys ::= SEQUENCE OF RecipientEncryptedKey
@@ -1217,7 +1241,9 @@ SignatureValue ::= OCTET STRING
 | `SignerInfo.sid`                | `subjectKeyIdentifier [0]` = `SKI(Cert_sig)`, 32 B        |
 | `SignerInfo.digestAlgorithm`    | `{ Kupyna-256 (1.2.804.2.1.1.1.1.2.2.1)}`                 |
 | `SignerInfo.signatureAlgorithm` | `Dstu4145WithDstu7564(256)pb` (1.2.804.2.1.1.1.1.3.6.1.1) |
-| `SignerInfo.signature`          | OCTET STRING `(Kupyna-256(DER(signedAttrs)))`<br>         |
+| `SignerInfo.signature`          | DSTU 4145 signature for `Kupyna-256(DER(signedAttrs))`    |
+
+#### SignedAttributes
 
 The `SignerInfo.signedAttrs` is an array of attributes of the following format:
 
@@ -1257,15 +1283,15 @@ Payload ::= SEQUENCE {
   attachments  SEQUENCE OF AttachmentRef }
 ```
 
-| Field       | Value                                                                                                      |
-|-------------|------------------------------------------------------------------------------------------------------------|
-| `version`   | `1` (MUST equal `OuterHeader.version`)                                                                     |
-| `suiteId`   | `1` (MUST equal `OuterHeader.suiteId`)                                                                     |
-| `messageId` | `random(16)` (MUST equal `OuterHeader.messageId`)                                                          |
-| `from`      | `UserID`  (MUST equal the `UserID` of `Cert_sig` in `SignedData`)                                          |
-| `to`        | `SEQUENCE OF UserID` (MUST have at least 1)                                                                |
-| `date`      | UTCTime if 1950–2049, else `GeneralizedTime` `YYYYMMDDHHMMSSZ` <br>(MUST equal `id-signingTime` attribute) |
-| `subject`   | UTF-8 text                                                                                                 |
+| Field       | Value                                                                       |
+|-------------|-----------------------------------------------------------------------------|
+| `version`   | `1` (MUST equal `OuterHeader.version`)                                      |
+| `suiteId`   | `1` (MUST equal `OuterHeader.suiteId`)                                      |
+| `messageId` | `random(16)` (MUST equal `OuterHeader.messageId`)                           |
+| `from`      | `UserID`  (MUST equal the `UserID` of `Cert_sig` in `SignedData`)           |
+| `to`        | `SEQUENCE OF UserID` (MUST have at least 1)                                 |
+| `date`      | `GeneralizedTime` `YYYYMMDDHHMMSSZ` (MUST equal `id-signingTime` attribute) |
+| `subject`   | UTF-8 text                                                                  |
 
 #### Body
 
@@ -1311,7 +1337,9 @@ AttachmentRef ::= SEQUENCE {
 
 Each attachment (if present) is encrypted as `Kalyna-256/256-CFB(K_i, IV_i, file_i)`, and submitted to the server in
 addition to `OuterEnvelope`. Each attachment MUST have an `AttachmentRef` entry in the `attachments` list of the message
-payload, where all additional information is defined (including `K_i` and `IV_i`).
+payload, where all additional information is defined (including `K_i` and `IV_i`). The same blob is thus referenced
+twice: from the top by `OuterHeader.blobIds[i]` (5.6.1) and from the bottom by `attachments[i].blobId` (5.6.4), and the
+two MUST be equal.
 
 ## 5.7 Sending protocol
 
@@ -1472,23 +1500,23 @@ the same key pair gives a different KEK for every message. The `suppPubInfo` is 
 
 ### 5.10.1 Sizes and times
 
-| Parameter                                | Value                      |
-|------------------------------------------|----------------------------|
-| TTL (used in the `date` check)           | 24 h                       |
-| Challenge validity                       | 60 s                       |
-| Clock skew tolerance                     | 5 min                      |
-| `T_dir` (max age of a directory lookup)  | TBD                        |
-| CEK / attachment key                     | 32 B (Kalyna-256/256)      |
-| IV (CFB)                                 | 32 B                       |
-| KEK                                      | 32 B                       |
-| UKM (`entityUInfo`)                      | 64 B                       |
-| Wrapped CEK (`encryptedKey`)             | 96 B                       |
-| Raw DSTU 4145 signature from the token   | 64 B (`r`, `s`, 32 B each) |
-| Compressed public point (m = 257)        | 33 B, little-endian        |
-| `ZZ` (KDF input, x-coordinate of `K`)    | 33 B, big-endian           |
-| SKI, UserID                              | 32 B                       |
-| `messageId`, `blobId`                    | 16 B                       |
-| Certificate `serialNumber`               | 128-bit random             |
+| Parameter                               | Value                      |
+|-----------------------------------------|----------------------------|
+| TTL (used in the `date` check)          | 24 h                       |
+| Challenge validity                      | 60 s                       |
+| Clock skew tolerance                    | 5 min                      |
+| `T_dir` (max age of a directory lookup) | TBD                        |
+| CEK / attachment key                    | 32 B (Kalyna-256/256)      |
+| IV (CFB)                                | 32 B                       |
+| KEK                                     | 32 B                       |
+| UKM (`entityUInfo`)                     | 64 B                       |
+| Wrapped CEK (`encryptedKey`)            | 96 B                       |
+| Raw DSTU 4145 signature from the token  | 64 B (`r`, `s`, 32 B each) |
+| Compressed public point (m = 257)       | 33 B, little-endian        |
+| `ZZ` (KDF input, x-coordinate of `K`)   | 33 B, big-endian           |
+| SKI, UserID                             | 32 B                       |
+| `messageId`, `blobId`                   | 16 B                       |
+| Certificate `serialNumber`              | 128-bit random             |
 
 ### 5.10.2 Object identifiers
 
