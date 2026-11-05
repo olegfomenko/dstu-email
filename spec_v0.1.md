@@ -1,3 +1,58 @@
+**Table of contents**
+
+- [1. Requirements](#1-requirements)
+- [2. Cryptography standards and protocols](#2-cryptography-standards-and-protocols)
+  - [2.1 UA standards register](#21-ua-standards-register)
+  - [2.2 Other standards](#22-other-standards)
+- [3. Entities](#3-entities)
+- [4. Public Key Infrastructure](#4-public-key-infrastructure)
+  - [4.1 Keys](#41-keys)
+  - [4.2 Certificate profile](#42-certificate-profile)
+  - [4.3 Subject Key Identifier (SKI)](#43-subject-key-identifier-ski)
+  - [4.4 UserID](#44-userid)
+  - [4.5 CA](#45-ca)
+  - [4.6 Certificate management](#46-certificate-management)
+- [5. Cryptographic Protocols](#5-cryptographic-protocols)
+  - [5.1 Overview](#51-overview)
+    - [5.1.1 Time](#511-time)
+  - [5.2 Token interface (PKCS #11)](#52-token-interface-pkcs-11)
+    - [5.2.1 Session](#521-session)
+    - [5.2.2 Initialize new token `InitToken`](#522-initialize-new-token-inittoken)
+    - [5.2.3 Generate new key pair `GenerateKeyPair(usage)`](#523-generate-new-key-pair-generatekeypairusage)
+    - [5.2.4 Generate new ephemeral key `GenerateEphemeral`](#524-generate-new-ephemeral-key-generateephemeral)
+    - [5.2.5 Search for the key `FindKey(keyClass, id)`](#525-search-for-the-key-findkeykeyclass-id)
+    - [5.2.6 Get public key by object `PublicPoint(hPublicKey)`](#526-get-public-key-by-object-publicpointhpublickey)
+    - [5.2.7 Destroy key (object) `Destroy(hObject)`](#527-destroy-key-object-destroyhobject)
+    - [5.2.8 Sign message `Sign(hash)`](#528-sign-message-signhash)
+    - [5.2.9 Derive key encryption key `DeriveKEK(hPrivate, point, sharedInfo, role)`](#529-derive-key-encryption-key-derivekekhprivate-point-sharedinfo-role)
+    - [5.2.10 Get random bytes `Random(n)`](#5210-get-random-bytes-randomn)
+    - [5.2.11 Import content encryption key `ImportCEK(cek)`](#5211-import-content-encryption-key-importcekcek)
+    - [5.2.12 Wrap content encryption key `WrapCEK(hKek, hCek)`](#5212-wrap-content-encryption-key-wrapcekhkek-hcek)
+    - [5.2.13 Unwrap content encryption key `UnwrapCEK(hKek, wrapped)`](#5213-unwrap-content-encryption-key-unwrapcekhkek-wrapped)
+    - [5.2.14 Save certificate after it was issued `StoreCertificate(usage, cert)`](#5214-save-certificate-after-it-was-issued-storecertificateusage-cert)
+    - [5.2.15 Read saved certificates `ReadCertificates`](#5215-read-saved-certificates-readcertificates)
+  - [5.3 Token initialization](#53-token-initialization)
+    - [5.3.1 Proof of possession](#531-proof-of-possession)
+    - [5.3.2 Initialization](#532-initialization)
+  - [5.4 Revocation](#54-revocation)
+  - [5.5 Authentication](#55-authentication)
+  - [5.6 Message structure](#56-message-structure)
+    - [5.6.1 OuterEnvelope](#561-outerenvelope)
+    - [5.6.2 EnvelopedData](#562-envelopeddata)
+    - [5.6.3 SignedData](#563-signeddata)
+    - [5.6.4 Payload](#564-payload)
+    - [5.6.5 Attachments](#565-attachments)
+  - [5.7 Sending protocol](#57-sending-protocol)
+  - [5.8 Receiving protocol](#58-receiving-protocol)
+    - [5.8.1 Verification order](#581-verification-order)
+  - [5.9 Key derivation](#59-key-derivation)
+  - [5.10 Parameters and constants](#510-parameters-and-constants)
+    - [5.10.1 Sizes and times](#5101-sizes-and-times)
+    - [5.10.2 Object identifiers](#5102-object-identifiers)
+    - [5.10.3 Strings and labels](#5103-strings-and-labels)
+    - [5.10.4 Fixed field values](#5104-fixed-field-values)
+    - [5.10.5 PKCS #11 constants (sisp11 v1.12, `pkcs11t-ua.h`)](#5105-pkcs-11-constants-sisp11-v112-pkcs11t-uah)
+
 # 1. Requirements
 
 **R1**. "Asynchronous email system".
@@ -194,7 +249,7 @@ flowchart LR
     CA -- " user certificates, CRLs " --> S
 ```
 
-### 5.1.2 Time
+### 5.1.1 Time
 
 All time checks use a clock synchronized with the server (the client keeps an offset obtained during authentication,
 [5.5](#55-authentication)). All times are UTC.
@@ -831,7 +886,7 @@ sequenceDiagram
     CA ->> TCA: Destroy e, E, h, KEK
 ```
 
-#### 5.3.2 Initialization
+### 5.3.2 Initialization
 
 After setting up PINs ([5.2.2](#522-initialize-new-token-inittoken)), before issuing certificates, the CA has to verify
 the knowledge of secrets for the provided `PK_sig` and `PK_enc` public keys and bind the encryption key to the signing
