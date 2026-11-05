@@ -1382,8 +1382,8 @@ sequenceDiagram
     actor C as User
     participant S as Server
     Note over T, C: Open the session and log in to the token (C_Login)
-    C ->> C: Compose (to, cc, subject, body, files)
-    C ->> S: Lookup of to ∪ cc ∪ {self}
+    C ->> C: Compose (to, subject, body, files)
+    C ->> S: Lookup of {to} ∪ {self}
     S -->> C: Cert_sig, Cert_enc of each recipient
     C ->> C: Validate certificates
     C ->> T: Random(16)
@@ -1488,7 +1488,7 @@ sequenceDiagram
 | 5  | `Cert_sig` in SignedData passes path validation to the pinned CA ([4.5](#45-ca))                                                                                                                             | INVALID                                                            |
 | 6  | Signature valid; `messageDigest` matches `eContent`                                                                                                                                                          | INVALID                                                            |
 | 7  | `Payload.from` = `UserID` of `Cert_sig` ([4.4](#44-userid))                                                                                                                                                  | INVALID                                                            |
-| 8  | `Payload.version`, `suiteId`, `messageId` = outer values ([5.6.1](#561-outerenvelope)); `to ∪ cc ∪ {from}` = outer `recipients`; attachment `blobId`s in index order = outer `blobIds`                       | INVALID                                                            |
+| 8  | `Payload.version`, `suiteId`, `messageId` = outer values ([5.6.1](#561-outerenvelope)); `to ∪ {from}` = outer `recipients`;    attachment `blobId`s in index order = outer `blobIds`                         | INVALID                                                            |
 | 9  | Own `UserID` in outer `recipients`                                                                                                                                                                           | INVALID                                                            |
 | 10 | `Payload.date` in [now − TTL − skew, now + skew] ([5.10.1](#5101-sizes-and-times))                                                                                                                           | INVALID                                                            |
 | 11 | Sender's `Cert_sig` is in the directory ([4.6](#46-certificate-management)) (lookup no older than `T_dir`, [5.10.1](#5101-sizes-and-times))                                                                  | SENDER_REVOKED (or UNKNOWN_STATUS if the directory is unreachable) |
