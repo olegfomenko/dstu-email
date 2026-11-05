@@ -1425,7 +1425,7 @@ sequenceDiagram
     end
 ```
 
-### 5.7.1 Verification order
+### 5.8.1 Verification order
 
 | #  | Check                                                                                                                                                    | On failure                                                         |
 |----|----------------------------------------------------------------------------------------------------------------------------------------------------------|--------------------------------------------------------------------|
@@ -1468,14 +1468,104 @@ The `keyInfo` is `{ id-dstu7624-wrap, NULL }`, the algorithm the KEK is for. The
 the same key pair gives a different KEK for every message. The `suppPubInfo` is the KEK length in bits as 4 bytes,
 `00 00 01 00` (256).
 
-## 5.10 Parameters
+## 5.10 Parameters and constants
 
-| Parameter                      | Value                 |
-|--------------------------------|-----------------------|
-| TTL (used in the `date` check) | 24 h                  |
-| Challenge validity             | 60 s                  |
-| Clock skew tolerance           | 5 min                 |
-| CEK / attachment key           | 32 B (Kalyna-256/256) |
-| IV (CFB)                       | 32 B                  |
-| UKM (`entityUInfo`)            | 64 B                  |
-| `messageId`, `blobId`          | 16 B                  |
+### 5.10.1 Sizes and times
+
+| Parameter                                | Value                      |
+|------------------------------------------|----------------------------|
+| TTL (used in the `date` check)           | 24 h                       |
+| Challenge validity                       | 60 s                       |
+| Clock skew tolerance                     | 5 min                      |
+| `T_dir` (max age of a directory lookup)  | TBD                        |
+| CEK / attachment key                     | 32 B (Kalyna-256/256)      |
+| IV (CFB)                                 | 32 B                       |
+| KEK                                      | 32 B                       |
+| UKM (`entityUInfo`)                      | 64 B                       |
+| Wrapped CEK (`encryptedKey`)             | 96 B                       |
+| Raw DSTU 4145 signature from the token   | 64 B (`r`, `s`, 32 B each) |
+| Compressed public point (m = 257)        | 33 B, little-endian        |
+| `ZZ` (KDF input, x-coordinate of `K`)    | 33 B, big-endian           |
+| SKI, UserID                              | 32 B                       |
+| `messageId`, `blobId`                    | 16 B                       |
+| Certificate `serialNumber`               | 128-bit random             |
+
+### 5.10.2 Object identifiers
+
+| Name                                            | OID                           |
+|-------------------------------------------------|-------------------------------|
+| `Dstu4145WithDstu7564(256)pb`                   | 1.2.804.2.1.1.1.1.3.6.1.1     |
+| DSTU 4145 named curve m = 257, polynomial basis | 1.2.804.2.1.1.1.1.3.6.1.1.2.6 |
+| Kupyna-256 (`id-Dstu7564-256`)                  | 1.2.804.2.1.1.1.1.2.2.1       |
+| `id-Dstu7624cfb(256)` (Kalyna-256/256-CFB)      | 1.2.804.2.1.1.1.1.1.3.3.2     |
+| `id-dhSinglePass-cofactorDH-Dstu7564kdf-scheme` | 1.2.804.2.1.1.1.1.3.7         |
+| `id-dstu7624-wrap` (`Dstu7624Wrap`)             | 1.2.804.2.1.1.1.1.1.3.11      |
+| `id-signedData`                                 | 1.2.840.113549.1.7.2          |
+| `id-envelopedData`                              | 1.2.840.113549.1.7.3          |
+| `id-contentType`                                | 1.2.840.113549.1.9.3          |
+| `id-messageDigest`                              | 1.2.840.113549.1.9.4          |
+| `id-signingTime`                                | 1.2.840.113549.1.9.5          |
+| `id-mail-payload`                               | TBD                           |
+| `id-ce-subjectKeyIdentifier`                    | 2.5.29.14                     |
+| `id-ce-keyUsage`                                | 2.5.29.15                     |
+| `id-ce-basicConstraints`                        | 2.5.29.19                     |
+| `id-ce-cRLNumber`                               | 2.5.29.20                     |
+| `id-ce-cRLReasons` (`reasonCode`)               | 2.5.29.21                     |
+| `id-ce-authorityKeyIdentifier`                  | 2.5.29.35                     |
+| `id-at-commonName` (`CN`)                       | 2.5.4.3                       |
+| `userId` (`UID`, RFC 4519)                      | 0.9.2342.19200300.100.1.1     |
+
+### 5.10.3 Strings and labels
+
+| Constant                 | Value                                                        |
+|--------------------------|--------------------------------------------------------------|
+| `AuthTBS.context`        | `"MAIL-AUTH-v1"`                                             |
+| `EncKeyBinding.context`  | `"MAIL-ENCKEY-v1"`                                           |
+| TLS exporter label       | `"EXPORTER-Channel-Binding"`, empty context, 32 B (RFC 9266) |
+| `body.mediaType`         | `"text/plain; charset=utf-8"`                                |
+| Token label              | `"mail"`, space-padded to 32 B                               |
+| Key / certificate labels | `"mail-sig"`, `"mail-enc"`                                   |
+| UserID text form         | base32, lowercase, no padding                                |
+| CA subject               | `CN=<org> Mail CA`                                           |
+| User subject             | `UID=<UserID base32>, CN=<display name>`                     |
+
+### 5.10.4 Fixed field values
+
+| Field                                                            | Value                                                                                                  |
+|------------------------------------------------------------------|--------------------------------------------------------------------------------------------------------|
+| `OuterHeader.version`, `Payload.version`                         | 1                                                                                                      |
+| `OuterHeader.suiteId`, `Payload.suiteId`                         | 1                                                                                                      |
+| `EnvelopedData.version`                                          | 2                                                                                                      |
+| `KeyAgreeRecipientInfo.version`                                  | 3                                                                                                      |
+| `SignedData.version`                                             | 3                                                                                                      |
+| `SignerInfo.version`                                             | 3                                                                                                      |
+| Certificate `version`                                            | v3                                                                                                     |
+| CRL `version`                                                    | v2                                                                                                     |
+| `basicConstraints`                                               | users: `cA = FALSE`; CA: `cA = TRUE, pathLen = 0`                                                      |
+| `keyUsage`                                                       | `Cert_sig`: `digitalSignature, nonRepudiation`; `Cert_enc`: `keyAgreement`; CA: `keyCertSign, cRLSign` |
+| `DSTU4145Params`                                                 | `namedCurve` only, no `dke`                                                                            |
+| `AlgorithmIdentifier.parameters` for signature, KDF scheme, wrap | `NULL`                                                                                                 |
+| `Dstu7624Parameters`                                             | `{ iv = 32 random bytes }`                                                                             |
+| `SharedInfo.keyInfo`                                             | `{ id-dstu7624-wrap, NULL }`                                                                           |
+| `SharedInfo.suppPubInfo`                                         | `00 00 01 00` (256 bits)                                                                               |
+| KDF counter                                                      | `00 00 00 01`                                                                                          |
+| `DER(SharedInfo)` length                                         | 95 B with UKM, 27 B without                                                                            |
+| Cofactor `h` (m = 257 curve)                                     | 4                                                                                                      |
+| `EC_PARAMS` (DER of the curve OID)                               | `06 0E 2A 86 24 02 01 01 01 01 03 06 01 01 02 06`                                                      |
+| Server TLS                                                       | TLS 1.3 (RFC 9846), ECDSA P-384 certificate                                                            |
+
+### 5.10.5 PKCS #11 constants (sisp11 v1.12, `pkcs11t-ua.h`)
+
+These identifiers are vendor extensions in the sisp11 header `pkcs11t-ua.h` (not part of OASIS PKCS #11 v3.2). All are
+offsets from the `*_VENDOR_DEFINED` base `0x80000000`.
+
+| Constant                            | Meaning                                                            | Value        |
+|-------------------------------------|--------------------------------------------------------------------|--------------|
+| `CKK_DSTU4145`                      | DSTU 4145 key type                                                 | `0x80420131` |
+| `CKK_KALYNA_BLOCK256`               | Kalyna 256-bit block secret key type                               | `0x80420113` |
+| `CKM_DSTU4145_KEY_PAIR_GEN`         | DSTU 4145 key pair generation                                      | `0x80420042` |
+| `CKM_DSTU4145`                      | DSTU 4145 signature of a precomputed hash                          | `0x80420031` |
+| `CKM_DSTU4145_ECDH_COFACTOR_DERIVE` | Cofactor ECDH key derivation                                       | `0x80420044` |
+| `CKD_KUPYNA256_KDF`                 | Kupyna-256 KDF (`Dstu7564kdf`) for `C_DeriveKey`                   | `0x80420212` |
+| `CKM_KALYNA_WRAP`                   | `Dstu7624Wrap` key wrap of the UA RFC 5652 profile (Order No. 687) | `0x80420017` |
+
