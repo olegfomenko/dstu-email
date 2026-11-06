@@ -264,10 +264,10 @@ Based on:
 Each user has two persistent key pairs on their token (generated as
 in [5.2.3](#523-generate-new-key-pair-generatekeypairusage)):
 
-| Key      | Token attributes (PKCS #11)             | X.509 keyUsage                       | Used for                                                                                                                                         |
-|----------|-----------------------------------------|--------------------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------|
-| `SK_sig` | `CKA_SIGN = TRUE`, `CKA_DERIVE = FALSE` | `digitalSignature`, `nonRepudiation` | Server authentication ([5.5](#55-authentication)), message signatures ([5.6.3](#563-signeddata)), registration ([5.3](#53-token-initialization)) |
-| `SK_enc` | `CKA_DERIVE = TRUE`, `CKA_SIGN = FALSE` | `keyAgreement`                       | Receiving encrypted messages ([5.8](#58-receiving-protocol))                                                                                     |
+| Key      | Token attributes (PKCS #11)             | X.509 keyUsage     | Used for                                                                                                                                         |
+|----------|-----------------------------------------|--------------------|--------------------------------------------------------------------------------------------------------------------------------------------------|
+| `SK_sig` | `CKA_SIGN = TRUE`, `CKA_DERIVE = FALSE` | `digitalSignature` | Server authentication ([5.5](#55-authentication)), message signatures ([5.6.3](#563-signeddata)), registration ([5.3](#53-token-initialization)) |
+| `SK_enc` | `CKA_DERIVE = TRUE`, `CKA_SIGN = FALSE` | `keyAgreement`     | Receiving encrypted messages ([5.8](#58-receiving-protocol))                                                                                     |
 
 Both private keys: `CKA_TOKEN = TRUE`, `CKA_PRIVATE = TRUE`, `CKA_SENSITIVE = TRUE`, `CKA_EXTRACTABLE = FALSE`,
 `CKA_DECRYPT = FALSE`, `CKA_UNWRAP = FALSE`. `CKA_ID` of each key, its public key, and its certificate is the
@@ -305,7 +305,7 @@ TBSCertificate ::= SEQUENCE {
 | subjectPublicKeyInfo                                                                  | Alg: `Dstu4145WithDstu7564(256)pb`<br><br>Param: `DSTU4145Params { namedCurve 1.2.804.2.1.1.1.1.3.6.1.1.2.6 }`, no `dke`<br><br>Key: OCTET STRING with the compressed point, little-endian | Alg: `Dstu4145WithDstu7564(256)pb`<br><br>Param: `DSTU4145Params { namedCurve 1.2.804.2.1.1.1.1.3.6.1.1.2.6 }`, no `dke`<br><br>Key: OCTET STRING with the compressed point, little-endian | Alg: `Dstu4145WithDstu7564(256)pb`<br><br>Param: `DSTU4145Params { namedCurve 1.2.804.2.1.1.1.1.3.6.1.1.2.6 }`, no `dke`<br><br>Key: OCTET STRING with the compressed point, little-endian |
 | validity                                                                              | CA policy, e.g. 2 years                                                                                                                                                                    | CA policy, e.g. 2 years                                                                                                                                                                    | ≥ the longest certificate it issues, e.g. 10 years                                                                                                                                         |
 | basicConstraints                                                                      | `cA = FALSE`                                                                                                                                                                               | `cA = FALSE`                                                                                                                                                                               | `cA = TRUE, pathLen = 0`                                                                                                                                                                   |
-| keyUsage                                                                              | `digitalSignature`, `nonRepudiation`                                                                                                                                                       | `keyAgreement`                                                                                                                                                                             | `keyCertSign`, `cRLSign`                                                                                                                                                                   |
+| keyUsage                                                                              | `digitalSignature`                                                                                                                                                                         | `keyAgreement`                                                                                                                                                                             | `keyCertSign`, `cRLSign`                                                                                                                                                                   |
 | subjectKeyIdentifier ([4.3](#43-subject-key-identifier-ski)) / authorityKeyIdentifier | Both                                                                                                                                                                                       | Both                                                                                                                                                                                       | Only SKI                                                                                                                                                                                   |
 | Other extensions                                                                      | none allowed                                                                                                                                                                               | none allowed                                                                                                                                                                               | none allowed                                                                                                                                                                               |
 
@@ -969,7 +969,7 @@ rv = C_GetAttributeValue(hSession, certs[i], certAttributes, 2);
 ```
 
 The `id` of 32 bytes receives the SKI, and `der` of 4096 bytes (more than our certificates need) the certificate. The
-client then takes exactly one certificate with keyUsage `digitalSignature, nonRepudiation` (`Cert_sig`) and one with
+client then takes exactly one certificate with keyUsage `digitalSignature` (`Cert_sig`) and one with
 `keyAgreement` (`Cert_enc`) ([4.1](#41-keys)), each with a `CKA_ID` that matches a private key (`FindKey`,
 [5.2.5](#525-search-for-the-key-findkeykeyclass-id)); otherwise the token is rejected.
 
@@ -1779,28 +1779,28 @@ message. The `suppPubInfo` is the KEK length in bits as 4 bytes, `00 00 01 00` (
 
 ### 5.10.4 Fixed field values
 
-| Field                                                            | Value                                                                                                  |
-|------------------------------------------------------------------|--------------------------------------------------------------------------------------------------------|
-| `OuterHeader.version`, `Payload.version`                         | 1                                                                                                      |
-| `OuterHeader.suiteId`, `Payload.suiteId`                         | 1                                                                                                      |
-| `EnvelopedData.version`                                          | 2                                                                                                      |
-| `KeyAgreeRecipientInfo.version`                                  | 3                                                                                                      |
-| `SignedData.version`                                             | 3                                                                                                      |
-| `SignerInfo.version`                                             | 3                                                                                                      |
-| Certificate `version`                                            | v3                                                                                                     |
-| CRL `version`                                                    | v2                                                                                                     |
-| `basicConstraints`                                               | users: `cA = FALSE`; CA: `cA = TRUE, pathLen = 0`                                                      |
-| `keyUsage`                                                       | `Cert_sig`: `digitalSignature, nonRepudiation`; `Cert_enc`: `keyAgreement`; CA: `keyCertSign, cRLSign` |
-| `DSTU4145Params`                                                 | `namedCurve` only, no `dke`                                                                            |
-| `AlgorithmIdentifier.parameters` for signature, KDF scheme, wrap | `NULL`                                                                                                 |
-| `Dstu7624Parameters`                                             | `{ iv = 32 random bytes }`; `q` is not encoded, fixed at 256 by Order No. 687                          |
-| `SharedInfo.keyInfo`                                             | `{ id-dstu7624-wrap, NULL }`                                                                           |
-| `SharedInfo.suppPubInfo`                                         | `00 00 01 00` (256 bits)                                                                               |
-| KDF counter                                                      | `00 00 00 01`                                                                                          |
-| `DER(SharedInfo)` length                                         | 95 B with UKM, 27 B without                                                                            |
-| Cofactor `h` (m = 257 curve)                                     | 4                                                                                                      |
-| `EC_PARAMS` (DER of the curve OID)                               | `06 0E 2A 86 24 02 01 01 01 01 03 06 01 01 02 06`                                                      |
-| Server TLS                                                       | TLS 1.3 (RFC 9846), ECDSA P-384 certificate                                                            |
+| Field                                                            | Value                                                                                  |
+|------------------------------------------------------------------|----------------------------------------------------------------------------------------|
+| `OuterHeader.version`, `Payload.version`                         | 1                                                                                      |
+| `OuterHeader.suiteId`, `Payload.suiteId`                         | 1                                                                                      |
+| `EnvelopedData.version`                                          | 2                                                                                      |
+| `KeyAgreeRecipientInfo.version`                                  | 3                                                                                      |
+| `SignedData.version`                                             | 3                                                                                      |
+| `SignerInfo.version`                                             | 3                                                                                      |
+| Certificate `version`                                            | v3                                                                                     |
+| CRL `version`                                                    | v2                                                                                     |
+| `basicConstraints`                                               | users: `cA = FALSE`; CA: `cA = TRUE, pathLen = 0`                                      |
+| `keyUsage`                                                       | `Cert_sig`: `digitalSignature`; `Cert_enc`: `keyAgreement`; CA: `keyCertSign, cRLSign` |
+| `DSTU4145Params`                                                 | `namedCurve` only, no `dke`                                                            |
+| `AlgorithmIdentifier.parameters` for signature, KDF scheme, wrap | `NULL`                                                                                 |
+| `Dstu7624Parameters`                                             | `{ iv = 32 random bytes }`; `q` is not encoded, fixed at 256 by Order No. 687          |
+| `SharedInfo.keyInfo`                                             | `{ id-dstu7624-wrap, NULL }`                                                           |
+| `SharedInfo.suppPubInfo`                                         | `00 00 01 00` (256 bits)                                                               |
+| KDF counter                                                      | `00 00 00 01`                                                                          |
+| `DER(SharedInfo)` length                                         | 95 B with UKM, 27 B without                                                            |
+| Cofactor `h` (m = 257 curve)                                     | 4                                                                                      |
+| `EC_PARAMS` (DER of the curve OID)                               | `06 0E 2A 86 24 02 01 01 01 01 03 06 01 01 02 06`                                      |
+| Server TLS                                                       | TLS 1.3 (RFC 9846), ECDSA P-384 certificate                                            |
 
 ### 5.10.5 PKCS #11 constants (sisp11 v1.12, `pkcs11t-ua.h`)
 
