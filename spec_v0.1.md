@@ -63,6 +63,7 @@
         - [5.11.3 Strings and labels](#5113-strings-and-labels)
         - [5.11.4 Fixed field values](#5114-fixed-field-values)
         - [5.11.5 PKCS #11 constants (sisp11 v1.12, `pkcs11t-ua.h`)](#5115-pkcs-11-constants-sisp11-v112-pkcs11t-uah)
+        - [5.11.6 Byte layouts](#5116-byte-layouts)
 
 # 1. Requirements
 
@@ -297,18 +298,18 @@ TBSCertificate ::= SEQUENCE {
   extensions       [3] EXPLICIT Extensions }
 ```
 
-| Field                                                                                 | User `SK_sig` cert (`Cert_sig`)                                                                                                                                                            | User `SK_enc` cert (`Cert_enc`)                                                                                                                                                            | CA cert (`CA_root`)                                                                                                                                                                        |
-|---------------------------------------------------------------------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| version                                                                               | v3                                                                                                                                                                                         | v3                                                                                                                                                                                         | v3                                                                                                                                                                                         |
-| serialNumber                                                                          | 128-bit random                                                                                                                                                                             | 128-bit random                                                                                                                                                                             | 128-bit random                                                                                                                                                                             |
-| signature                                                                             | `Dstu4145WithDstu7564(256)pb`                                                                                                                                                              | `Dstu4145WithDstu7564(256)pb`                                                                                                                                                              | `Dstu4145WithDstu7564(256)pb`                                                                                                                                                              |
-| subject ([4.4](#44-userid))                                                           | `UID=<UserID base32>, CN=<display name>`                                                                                                                                                   | `UID=<UserID base32>, CN=<display name>`                                                                                                                                                   | `CN=<org> Mail CA`                                                                                                                                                                         |
-| subjectPublicKeyInfo                                                                  | Alg: `Dstu4145WithDstu7564(256)pb`<br><br>Param: `DSTU4145Params { namedCurve 1.2.804.2.1.1.1.1.3.6.1.1.2.6 }`, no `dke`<br><br>Key: OCTET STRING with the compressed point, little-endian | Alg: `Dstu4145WithDstu7564(256)pb`<br><br>Param: `DSTU4145Params { namedCurve 1.2.804.2.1.1.1.1.3.6.1.1.2.6 }`, no `dke`<br><br>Key: OCTET STRING with the compressed point, little-endian | Alg: `Dstu4145WithDstu7564(256)pb`<br><br>Param: `DSTU4145Params { namedCurve 1.2.804.2.1.1.1.1.3.6.1.1.2.6 }`, no `dke`<br><br>Key: OCTET STRING with the compressed point, little-endian |
-| validity                                                                              | CA policy, e.g. 2 years                                                                                                                                                                    | CA policy, e.g. 2 years                                                                                                                                                                    | ≥ the longest certificate it issues, e.g. 10 years                                                                                                                                         |
-| basicConstraints                                                                      | `cA = FALSE`                                                                                                                                                                               | `cA = FALSE`                                                                                                                                                                               | `cA = TRUE, pathLen = 0`                                                                                                                                                                   |
-| keyUsage                                                                              | `digitalSignature`                                                                                                                                                                         | `keyAgreement`                                                                                                                                                                             | `keyCertSign`, `cRLSign`                                                                                                                                                                   |
-| subjectKeyIdentifier ([4.3](#43-subject-key-identifier-ski)) / authorityKeyIdentifier | Both                                                                                                                                                                                       | Both                                                                                                                                                                                       | Only SKI                                                                                                                                                                                   |
-| Other extensions                                                                      | none allowed                                                                                                                                                                               | none allowed                                                                                                                                                                               | none allowed                                                                                                                                                                               |
+| Field                                                                                 | User `SK_sig` cert (`Cert_sig`)                                                                                                                                                                                           | User `SK_enc` cert (`Cert_enc`)                                                                                                                                                                                           | CA cert (`CA_root`)                                                                                                                                                                                                       |
+|---------------------------------------------------------------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| version                                                                               | v3                                                                                                                                                                                                                        | v3                                                                                                                                                                                                                        | v3                                                                                                                                                                                                                        |
+| serialNumber                                                                          | 128-bit random                                                                                                                                                                                                            | 128-bit random                                                                                                                                                                                                            | 128-bit random                                                                                                                                                                                                            |
+| signature                                                                             | `Dstu4145WithDstu7564(256)pb`                                                                                                                                                                                             | `Dstu4145WithDstu7564(256)pb`                                                                                                                                                                                             | `Dstu4145WithDstu7564(256)pb`                                                                                                                                                                                             |
+| subject ([4.4](#44-userid))                                                           | `UID=<UserID base32>, CN=<display name>`                                                                                                                                                                                  | `UID=<UserID base32>, CN=<display name>`                                                                                                                                                                                  | `CN=<org> Mail CA`                                                                                                                                                                                                        |
+| subjectPublicKeyInfo                                                                  | Alg: `Dstu4145WithDstu7564(256)pb`<br><br>Param: `DSTU4145Params { namedCurve 1.2.804.2.1.1.1.1.3.6.1.1.2.6 }`, no `dke`<br><br>Key: OCTET STRING with the compressed point, little-endian ([5.11.6](#5116-byte-layouts)) | Alg: `Dstu4145WithDstu7564(256)pb`<br><br>Param: `DSTU4145Params { namedCurve 1.2.804.2.1.1.1.1.3.6.1.1.2.6 }`, no `dke`<br><br>Key: OCTET STRING with the compressed point, little-endian ([5.11.6](#5116-byte-layouts)) | Alg: `Dstu4145WithDstu7564(256)pb`<br><br>Param: `DSTU4145Params { namedCurve 1.2.804.2.1.1.1.1.3.6.1.1.2.6 }`, no `dke`<br><br>Key: OCTET STRING with the compressed point, little-endian ([5.11.6](#5116-byte-layouts)) |
+| validity                                                                              | CA policy, e.g. 2 years                                                                                                                                                                                                   | CA policy, e.g. 2 years                                                                                                                                                                                                   | ≥ the longest certificate it issues, e.g. 10 years                                                                                                                                                                        |
+| basicConstraints                                                                      | `cA = FALSE`                                                                                                                                                                                                              | `cA = FALSE`                                                                                                                                                                                                              | `cA = TRUE, pathLen = 0`                                                                                                                                                                                                  |
+| keyUsage                                                                              | `digitalSignature`                                                                                                                                                                                                        | `keyAgreement`                                                                                                                                                                                                            | `keyCertSign`, `cRLSign`                                                                                                                                                                                                  |
+| subjectKeyIdentifier ([4.3](#43-subject-key-identifier-ski)) / authorityKeyIdentifier | Both                                                                                                                                                                                                                      | Both                                                                                                                                                                                                                      | Only SKI                                                                                                                                                                                                                  |
+| Other extensions                                                                      | none allowed                                                                                                                                                                                                              | none allowed                                                                                                                                                                                                              | none allowed                                                                                                                                                                                                              |
 
 ## 4.3 Subject Key Identifier (SKI)
 
@@ -743,7 +744,7 @@ The `hSkSig` is `SK_sig`, found with `FindKey(CKO_PRIVATE_KEY, SKI(Cert_sig))`
 
 Next, we sign the hash. Expect `CKR_OK` and `signatureLen == 64`: the raw DSTU 4145 signature `r` and `s`, 32 bytes each
 for n of 256 bits. The client converts the signature to
-the CMS / X.509 encoding.
+the wire layout `D` ([5.11.6](#5116-byte-layouts)).
 
 **`C_Sign`**
 
@@ -1148,7 +1149,8 @@ The server verifies:
 1. The nonce was issued by it, is unused, and `now − issuedAt ≤ 60 s` ([5.11.1](#5111-sizes-and-times)).
 2. `Cert_sig` for `UserID` is in the directory ([4.6](#46-certificate-management)) and passes path validation to the
    pinned CA ([4.5](#45-ca)), conforming to the profile ([4.2](#42-certificate-profile)).
-3. The signature is valid over `AuthTBS`, rebuilt with the server's own `serverId`, `nonce`, and `cb`.
+3. The signature is valid over `AuthTBS`, rebuilt with the server's own `serverId`, `nonce`, and `cb`. The
+   `signature` is the 64-byte `D` ([5.11.6](#5116-byte-layouts)).
 
 TLS exporter is a function that creates a secret value derived from the TLS connection secret. This value is the same on
 both sides, which allows us to bind AuthTBS to the concrete TLS channel.
@@ -1454,13 +1456,13 @@ SignerIdentifier ::= CHOICE {
 SignatureValue ::= OCTET STRING
 ```
 
-| Field                           | Value                                                                                        |
-|---------------------------------|----------------------------------------------------------------------------------------------|
-| `SignerInfo.version`            | 3 (following UA RFC 5652)                                                                    |
-| `SignerInfo.sid`                | `subjectKeyIdentifier [0]` = `SKI(Cert_sig)` ([4.3](#43-subject-key-identifier-ski)), 32 B   |
-| `SignerInfo.digestAlgorithm`    | `{ Kupyna-256 (1.2.804.2.1.1.1.1.2.2.1)}`                                                    |
-| `SignerInfo.signatureAlgorithm` | `Dstu4145WithDstu7564(256)pb` (1.2.804.2.1.1.1.1.3.6.1.1)                                    |
-| `SignerInfo.signature`          | DSTU 4145 signature for `Kupyna-256(DER(signedAttrs))` ([5.2.8](#528-sign-message-signhash)) |
+| Field                           | Value                                                                                                                                 |
+|---------------------------------|---------------------------------------------------------------------------------------------------------------------------------------|
+| `SignerInfo.version`            | 3 (following UA RFC 5652)                                                                                                             |
+| `SignerInfo.sid`                | `subjectKeyIdentifier [0]` = `SKI(Cert_sig)` ([4.3](#43-subject-key-identifier-ski)), 32 B                                            |
+| `SignerInfo.digestAlgorithm`    | `{ Kupyna-256 (1.2.804.2.1.1.1.1.2.2.1)}`                                                                                             |
+| `SignerInfo.signatureAlgorithm` | `Dstu4145WithDstu7564(256)pb` (1.2.804.2.1.1.1.1.3.6.1.1)                                                                             |
+| `SignerInfo.signature`          | DSTU 4145 signature `D` (64 B, [5.11.6](#5116-byte-layouts)) for `Kupyna-256(DER(signedAttrs))` ([5.2.8](#528-sign-message-signhash)) |
 
 #### SignedAttributes
 
@@ -1708,8 +1710,8 @@ inside `C_DeriveKey` with `CKD_KUPYNA256_KDF`
 sender and the recipient side.
 
 Using the private key `d` of one side and the public key `P` of another side we compute a shared secret `K = d·h·P`,
-where `h` is a cofactor (4 for the m = 257 curve). Taking `Z` as the x-coordinate of `K` and `ZZ` as `Z` in unsigned
-big-endian form, exactly ⌈m/8⌉ = 33 bytes with leading zero bytes, we put a 256-bit key encryption key
+where `h` is a cofactor (4 for the m = 257 curve). Taking `Z` as the x-coordinate of `K` and `ZZ` as `Z` serialized
+in exactly ⌈m/8⌉ = 33 bytes (byte order TBD, [5.11.6](#5116-byte-layouts)), we put a 256-bit key encryption key
 `KEK = Kupyna-256(ZZ ‖ 00 00 00 01 ‖ DER(SharedInfo))` where `00 00 00 01` is the KDF counter.
 
 The `SharedInfo` adds context to the KDF input:
@@ -1754,24 +1756,26 @@ REJECTED ([5.8.1](#581-verification-order)), the recipient is not sent to, or th
 
 ### 5.11.1 Sizes and times
 
-| Parameter                               | Value                      |
-|-----------------------------------------|----------------------------|
-| TTL (used in the `date` check)          | 24 h                       |
-| Challenge validity                      | 60 s                       |
-| Clock skew tolerance                    | 5 min                      |
-| `T_dir` (max age of a directory lookup) | TBD                        |
-| CEK / attachment key                    | 32 B (Kalyna-256/256)      |
-| IV (CFB)                                | 32 B                       |
-| CFB feedback width `q`                  | 256 bits (full block)      |
-| KEK                                     | 32 B                       |
-| UKM (`entityUInfo`)                     | 64 B                       |
-| Wrapped CEK (`encryptedKey`)            | 96 B                       |
-| Raw DSTU 4145 signature from the token  | 64 B (`r`, `s`, 32 B each) |
-| Compressed public point (m = 257)       | 33 B, little-endian        |
-| `ZZ` (KDF input, x-coordinate of `K`)   | 33 B, big-endian           |
-| SKI, UserID                             | 32 B                       |
-| `messageId`, `blobId`                   | 16 B                       |
-| Certificate `serialNumber`              | 128-bit random             |
+| Parameter                               | Value                   |
+|-----------------------------------------|-------------------------|
+| TTL (used in the `date` check)          | 24 h                    |
+| Challenge validity                      | 60 s                    |
+| Clock skew tolerance                    | 5 min                   |
+| `T_dir` (max age of a directory lookup) | TBD                     |
+| CEK / attachment key                    | 32 B (Kalyna-256/256)   |
+| IV (CFB)                                | 32 B                    |
+| CFB feedback width `q`                  | 256 bits (full block)   |
+| KEK                                     | 32 B                    |
+| UKM (`entityUInfo`)                     | 64 B                    |
+| Wrapped CEK (`encryptedKey`)            | 96 B                    |
+| Raw DSTU 4145 signature from the token  | 64 B, `D` (TBC, 5.11.6) |
+| Signature `D` on the wire               | 64 B, `r` LE ‖ `s` LE   |
+| Digest to field element                 | little-endian, 256 bits |
+| Compressed public point (m = 257)       | 33 B, little-endian     |
+| `ZZ` (KDF input, x-coordinate of `K`)   | 33 B, byte order TBD    |
+| SKI, UserID                             | 32 B                    |
+| `messageId`, `blobId`                   | 16 B                    |
+| Certificate `serialNumber`              | 128-bit random          |
 
 ### 5.11.2 Object identifiers
 
@@ -1851,3 +1855,52 @@ offsets from the `*_VENDOR_DEFINED` base `0x80000000`.
 | `CKM_DSTU4145_ECDH_COFACTOR_DERIVE` | Cofactor ECDH key derivation                                       | `0x80420044` |
 | `CKD_KUPYNA256_KDF`                 | Kupyna-256 KDF (`Dstu7564kdf`) for `C_DeriveKey`                   | `0x80420212` |
 | `CKM_KALYNA_WRAP`                   | `Dstu7624Wrap` key wrap of the UA RFC 5652 profile (Order No. 687) | `0x80420017` |
+
+### 5.11.6 Byte layouts
+
+The signature algorithm OID `1.2.804.2.1.1.1.1.3.6.1.1` ([5.11.2](#5112-object-identifiers)) is registered as the
+Little-Endian encoding format of DSTU 4145 (Requirements for the structure of OIDs, Minjust/SSSCIP Order No. 1236/5/453
+with the 2017 amendments). Therefore, every field element, point and signature value in this document is serialized the
+least significant byte first.
+
+#### Curve point
+
+Any curve point should be compressed per DSTU 4145-2002, 6.9.
+
+- The least significant bit of `x` is replaced by the trace of `y/x`.
+- The point with `x = 0` is encoded as zero.
+- The size is 33 bytes = ⌈257/8⌉, little-endian, bit 256 in the last byte.
+
+Carried as an OCTET STRING inside the BIT STRING of `subjectPublicKey` ([4.2](#42-certificate-profile)) and of
+`originatorKey.publicKey` ([OriginatorIdentifierOrKey](#originatoridentifierorkey)).
+
+#### Signature
+
+We encode signature according to DSTU 4145-2002, 5.10: form `D = S ‖ R` with each half padded to `L_D / 2`, where
+`L_D = 512` bits (64 bytes) for our curve (5.7). Then we serialize it as little-endian: bytes 0–31 are `r`, least
+significant byte first; bytes 32–63 are `s`, least significant byte first.
+
+Signature is carried:
+
+- in X.509 and CRL `signatureValue` as a BIT STRING (0 unused bits) encapsulating a DER OCTET STRING of the 64 bytes;
+- in CMS `SignerInfo.signature` ([5.6.3](#563-signeddata)) as the 64 bytes directly (`SignatureValue` is already an
+  OCTET STRING, no second wrapping);
+- in the authentication response ([5.5](#55-authentication)) as the 64 bytes directly.
+
+#### Digest to field element
+
+The bytes-to-coefficients mapping follows 5.9 and the Little-Endian rule:
+
+1. Number the 256 digest bits so that bit `i` of byte `j` is `H_{8j+i}`, and byte 0 holds `H_0 … H_7`.
+2. Set `x_i = H_i` for `i = 0 ... 255` and `x_256 = 0`.
+3. If the element is zero, use 1 instead.
+
+An implementation that holds `H` as a big-endian integer obtains the same element by reversing
+the 32 bytes before converting.
+
+Note that this conversion exists only inside the signature algorithm. Everywhere else in this document a digest is a
+plain byte string: `messageDigest`, `blobHash`, SKI and UserID are compared byte for byte and never reversed.
+
+#### ZZ in KDF input
+
+The byte order of `ZZ` in the KDF input ([5.9](#59-key-derivation)) is TBD.
