@@ -1373,6 +1373,13 @@ EncryptedContentInfo ::= SEQUENCE {
 | `encryptedContentInfo.contentEncryptionAlgorithm` | `{ id-Dstu7624cfb(256) (1.2.804.2.1.1.1.1.1.3.3.2), Dstu7624Parameters { iv = 32 random bytes } }` |
 | `encryptedContentInfo.encryptedContent`           | `Kalyna-256/256-CFB(CEK, IV, DER(SignedData))`                                                     |
 
+`Kalyna-256/256-CFB` is the mode DSTU 7624:2014 (section 8) denotes `Калина-256/256-CFB-256`, as mandated by Order
+No. 687 (section 4, item 6): CFB with feedback width `q = 256` bits, equal to the block size
+([5.10.1](#5101-sizes-and-times)). `C_0 = IV`, `C_i = P_i ⊕ Kalyna-256/256(CEK, C_{i-1})`; the final partial block is
+XORed with the leftmost bytes of the last keystream block. No padding — the ciphertext has the length of the plaintext.
+Decryption is the inverse with the same keystream. Note that `q` is not encoded in `Dstu7624Parameters`
+([5.10.4](#5104-fixed-field-values)).
+
 ### 5.6.3 SignedData
 
 ```mermaid
@@ -1541,8 +1548,9 @@ AttachmentRef ::= SEQUENCE {
 
 ### 5.6.5 Attachments
 
-Each attachment (if present) is encrypted as `Kalyna-256/256-CFB(K_i, IV_i, file_i)`, and submitted to the server in
-addition to `OuterEnvelope` ([5.7](#57-sending-protocol)). Each attachment MUST have an `AttachmentRef` entry in the
+Each attachment (if present) is encrypted as `Kalyna-256/256-CFB(K_i, IV_i, file_i)` (the same mode as for
+[EncryptedContentInfo](#encryptedcontentinfo), `q = 256`), and submitted to the server in addition to `OuterEnvelope`
+([5.7](#57-sending-protocol)). Each attachment MUST have an `AttachmentRef` entry in the
 `attachments` list of the message payload, where all additional information is defined (including `K_i` and `IV_i`). The
 same blob is thus referenced twice: from the top by `OuterHeader.blobIds[i]` ([5.6.1](#561-outerenvelope)) and from the
 bottom by `attachments[i].blobId` ([5.6.4](#564-payload)), and the two MUST be equal.
@@ -1719,6 +1727,7 @@ message. The `suppPubInfo` is the KEK length in bits as 4 bytes, `00 00 01 00` (
 | `T_dir` (max age of a directory lookup) | TBD                        |
 | CEK / attachment key                    | 32 B (Kalyna-256/256)      |
 | IV (CFB)                                | 32 B                       |
+| CFB feedback width `q`                  | 256 bits (full block)      |
 | KEK                                     | 32 B                       |
 | UKM (`entityUInfo`)                     | 64 B                       |
 | Wrapped CEK (`encryptedKey`)            | 96 B                       |
@@ -1784,7 +1793,7 @@ message. The `suppPubInfo` is the KEK length in bits as 4 bytes, `00 00 01 00` (
 | `keyUsage`                                                       | `Cert_sig`: `digitalSignature, nonRepudiation`; `Cert_enc`: `keyAgreement`; CA: `keyCertSign, cRLSign` |
 | `DSTU4145Params`                                                 | `namedCurve` only, no `dke`                                                                            |
 | `AlgorithmIdentifier.parameters` for signature, KDF scheme, wrap | `NULL`                                                                                                 |
-| `Dstu7624Parameters`                                             | `{ iv = 32 random bytes }`                                                                             |
+| `Dstu7624Parameters`                                             | `{ iv = 32 random bytes }`; `q` is not encoded, fixed at 256 by Order No. 687                          |
 | `SharedInfo.keyInfo`                                             | `{ id-dstu7624-wrap, NULL }`                                                                           |
 | `SharedInfo.suppPubInfo`                                         | `00 00 01 00` (256 bits)                                                                               |
 | KDF counter                                                      | `00 00 00 01`                                                                                          |
