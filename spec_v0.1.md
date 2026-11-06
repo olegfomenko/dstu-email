@@ -56,12 +56,13 @@
     - [5.8 Receiving protocol](#58-receiving-protocol)
         - [5.8.1 Verification order](#581-verification-order)
     - [5.9 Key derivation](#59-key-derivation)
-    - [5.10 Parameters and constants](#510-parameters-and-constants)
-        - [5.10.1 Sizes and times](#5101-sizes-and-times)
-        - [5.10.2 Object identifiers](#5102-object-identifiers)
-        - [5.10.3 Strings and labels](#5103-strings-and-labels)
-        - [5.10.4 Fixed field values](#5104-fixed-field-values)
-        - [5.10.5 PKCS #11 constants (sisp11 v1.12, `pkcs11t-ua.h`)](#5105-pkcs-11-constants-sisp11-v112-pkcs11t-uah)
+    - [5.10 Public point validation](#510-public-point-validation)
+    - [5.11 Parameters and constants](#511-parameters-and-constants)
+        - [5.11.1 Sizes and times](#5111-sizes-and-times)
+        - [5.11.2 Object identifiers](#5112-object-identifiers)
+        - [5.11.3 Strings and labels](#5113-strings-and-labels)
+        - [5.11.4 Fixed field values](#5114-fixed-field-values)
+        - [5.11.5 PKCS #11 constants (sisp11 v1.12, `pkcs11t-ua.h`)](#5115-pkcs-11-constants-sisp11-v112-pkcs11t-uah)
 
 # 1. Requirements
 
@@ -386,7 +387,7 @@ All time checks use a clock synchronized with the server (the client keeps an of
 ## 5.2 Token interface (PKCS #11)
 
 The client talks to the token only through the PKCS #11 calls below (PKCS #11 v3.2, sisp11 v1.12; vendor constants in
-[5.10.5](#5105-pkcs-11-constants-sisp11-v112-pkcs11t-uah)). The code is C11 and compiles against the sisp11 headers
+[5.11.5](#5115-pkcs-11-constants-sisp11-v112-pkcs11t-uah)). The code is C11 and compiles against the sisp11 headers
 (`pkcs11.h`, which includes `pkcs11t-ua.h`).
 
 Error handling is omitted from the listings: every call returns `CK_RV` (the return code of type `CK_ULONG`), and
@@ -799,6 +800,9 @@ key from `Cert_enc`, the recipient passes `E` from `originatorKey`,
 `ROLE_WRAP` for the sender and `ROLE_UNWRAP` for the recipient, so the KEK gets only the right it needs. The `&hKek`
 receives the KEK, a non-extractable session key that is destroyed after use.
 
+The `point` MUST have passed validation ([5.10](#510-public-point-validation)) before the call (the mechanism's own
+rejection of small-subgroup points is a second line of defense).
+
 ### 5.2.10 Get random bytes `Random(n)`
 
 **`C_GenerateRandom`**
@@ -1019,7 +1023,9 @@ sequenceDiagram
 
 After setting up PINs ([5.2.2](#522-initialize-new-token-inittoken)), before issuing certificates, the CA has to verify
 the knowledge of secrets for the provided `PK_sig` and `PK_enc` public keys and bind the encryption key to the signing
-key. The CA executes the following steps:
+key. Before anything else, the CA validates the public points `PK_sig` and `PK_enc` returned by `PublicPoint`
+([5.10](#510-public-point-validation)) — the registration stops if either is invalid. The CA executes the following
+steps:
 
 1. For `PK_sig`, the CA generates a Certificate Signing Request (CSR, PKCS#10) by building `CertificationRequestInfo`
    with `subject = UID=<UserID>, CN=<display name>` ([4.2](#42-certificate-profile)) and the SPKI of `SK_sig`, and the
@@ -1139,7 +1145,7 @@ AuthTBS ::= SEQUENCE {
 
 The server verifies:
 
-1. The nonce was issued by it, is unused, and `now − issuedAt ≤ 60 s` ([5.10.1](#5101-sizes-and-times)).
+1. The nonce was issued by it, is unused, and `now − issuedAt ≤ 60 s` ([5.11.1](#5111-sizes-and-times)).
 2. `Cert_sig` for `UserID` is in the directory ([4.6](#46-certificate-management)) and passes path validation to the
    pinned CA ([4.5](#45-ca)), conforming to the profile ([4.2](#42-certificate-profile)).
 3. The signature is valid over `AuthTBS`, rebuilt with the server's own `serverId`, `nonce`, and `cb`.
@@ -1375,10 +1381,10 @@ EncryptedContentInfo ::= SEQUENCE {
 
 `Kalyna-256/256-CFB` is the mode DSTU 7624:2014 (section 8) denotes `Калина-256/256-CFB-256`, as mandated by Order
 No. 687 (section 4, item 6): CFB with feedback width `q = 256` bits, equal to the block size
-([5.10.1](#5101-sizes-and-times)). `C_0 = IV`, `C_i = P_i ⊕ Kalyna-256/256(CEK, C_{i-1})`; the final partial block is
+([5.11.1](#5111-sizes-and-times)). `C_0 = IV`, `C_i = P_i ⊕ Kalyna-256/256(CEK, C_{i-1})`; the final partial block is
 XORed with the leftmost bytes of the last keystream block. No padding — the ciphertext has the length of the plaintext.
 Decryption is the inverse with the same keystream. Note that `q` is not encoded in `Dstu7624Parameters`
-([5.10.4](#5104-fixed-field-values)).
+([5.11.4](#5114-fixed-field-values)).
 
 ### 5.6.3 SignedData
 
@@ -1624,12 +1630,16 @@ sequenceDiagram
     S -->> C: Accepted
 ```
 
+Note that `Validate certificates` includes validating each recipient's public point `PK_R` from `Cert_enc`
+([5.10](#510-public-point-validation)) before it is passed to `DeriveKEK`. A recipient whose point is invalid is not
+sent to.
+
 ## 5.8 Receiving protocol
 
 Assume the User has already established a TLS 1.3 session with the Server ([5.5](#55-authentication)). Then, to receive
 a message, the user runs the protocol below. Note that the user MUST reject the message if any step or validation fails
 ([5.8.1](#581-verification-order)). By default, it is assumed that all DERs and constants MUST be verified according to
-the specifications in present document ([5.10](#510-parameters-and-constants)).
+the specifications in present document ([5.11](#511-parameters-and-constants)).
 
 ```mermaid
 sequenceDiagram
@@ -1674,7 +1684,7 @@ sequenceDiagram
 | #  | Check                                                                                                                                                                                                        | On failure                                                         |
 |----|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|--------------------------------------------------------------------|
 | 1  | DER well-formed; known `version` and `suiteId`; algorithms exactly as in present document                                                                                                                    | REJECTED                                                           |
-| 2  | Own `rid` present; `E` valid                                                                                                                                                                                 | REJECTED                                                           |
+| 2  | Own `rid` present; `E` valid ([5.10](#510-public-point-validation))                                                                                                                                          | REJECTED                                                           |
 | 3  | `DeriveKEK` ([5.2.9](#529-derive-key-encryption-key-derivekekhprivate-point-sharedinfo-role)) + `UnwrapCEK` ([5.2.13](#5213-unwrap-content-encryption-key-unwrapcekhkek-wrapped)) succeed (wrap check value) | REJECTED                                                           |
 | 4  | Decrypted content is a well-formed `SignedData`                                                                                                                                                              | REJECTED                                                           |
 | 5  | `Cert_sig` in SignedData passes path validation to the pinned CA ([4.5](#45-ca))                                                                                                                             | INVALID                                                            |
@@ -1682,8 +1692,8 @@ sequenceDiagram
 | 7  | `Payload.from` = `UserID` of `Cert_sig` ([4.4](#44-userid))                                                                                                                                                  | INVALID                                                            |
 | 8  | `Payload.version`, `suiteId`, `messageId` = outer values ([5.6.1](#561-outerenvelope)); `to ∪ {from}` = outer `recipients`;    attachment `blobId`s in index order = outer `blobIds`                         | INVALID                                                            |
 | 9  | Own `UserID` in outer `recipients`                                                                                                                                                                           | INVALID                                                            |
-| 10 | `Payload.date` in [now − TTL − skew, now + skew] ([5.10.1](#5101-sizes-and-times))                                                                                                                           | INVALID                                                            |
-| 11 | Sender's `Cert_sig` is in the directory ([4.6](#46-certificate-management)) (lookup no older than `T_dir`, [5.10.1](#5101-sizes-and-times))                                                                  | SENDER_REVOKED (or UNKNOWN_STATUS if the directory is unreachable) |
+| 10 | `Payload.date` in [now − TTL − skew, now + skew] ([5.11.1](#5111-sizes-and-times))                                                                                                                           | INVALID                                                            |
+| 11 | Sender's `Cert_sig` is in the directory ([4.6](#46-certificate-management)) (lookup no older than `T_dir`, [5.11.1](#5111-sizes-and-times))                                                                  | SENDER_REVOKED (or UNKNOWN_STATUS if the directory is unreachable) |
 | —  | All checks passed                                                                                                                                                                                            | VALID                                                              |
 |    |                                                                                                                                                                                                              |                                                                    |
 
@@ -1715,9 +1725,34 @@ The `keyInfo` is `{ id-dstu7624-wrap, NULL }`, the algorithm the KEK is for. The
 (`kari.ukm`, [KeyAgreeRecipientInfo](#keyagreerecipientinfo)), so the same key pair gives a different KEK for every
 message. The `suppPubInfo` is the KEK length in bits as 4 bytes, `00 00 01 00` (256).
 
-## 5.10 Parameters and constants
+## 5.10 Public point validation
 
-### 5.10.1 Sizes and times
+Every public point received from another party is validated by the receiving side before it is passed to the token or
+used in a signature verification:
+
+- The recipient validates `E` from `originatorKey` (check 2 in [5.8.1](#581-verification-order));
+- The sender validates each recipient's `PK_R` from `Cert_enc` ([5.7](#57-sending-protocol));
+- The CA validates `PK_sig` and `PK_enc` before building any structure over them ([5.3.2](#532-initialization)) and
+  `PK_enc` before POP ([5.3.1](#531-proof-of-possession)).
+
+A point `P = (x, y)` on the m = 257 curve ([4.2](#42-certificate-profile)) is valid if and only if:
+
+1. `P` is not the point at infinity;
+2. `x` and `y` are elements of GF(2^257), at most 257 bits each;
+3. `P` satisfies the curve equation `y² + x·y = x³ + A·x² + B`;
+4. `n·P` is the point at infinity, where `n` is the order of the base point; this excludes points with a component in
+   the small subgroup of order `h = 4`.
+
+A compressed point ([4.2](#42-certificate-profile)) is decompressed first, the decompression in turn succeeds only for a
+point on the curve, so check 3 reduces to a successful decompression, and check 4 still applies. The checks are made by
+the client or the CA software itself. The token's own rejection of invalid
+points ([5.2.9](#529-derive-key-encryption-key-derivekekhprivate-point-sharedinfo-role), [3.1.2](#312-users-token)) is a
+second line of defense. A point that fails validation is a malformed structure: the message is
+REJECTED ([5.8.1](#581-verification-order)), the recipient is not sent to, or the registration stops.
+
+## 5.11 Parameters and constants
+
+### 5.11.1 Sizes and times
 
 | Parameter                               | Value                      |
 |-----------------------------------------|----------------------------|
@@ -1738,7 +1773,7 @@ message. The `suppPubInfo` is the KEK length in bits as 4 bytes, `00 00 01 00` (
 | `messageId`, `blobId`                   | 16 B                       |
 | Certificate `serialNumber`              | 128-bit random             |
 
-### 5.10.2 Object identifiers
+### 5.11.2 Object identifiers
 
 | Name                                            | OID                           |
 |-------------------------------------------------|-------------------------------|
@@ -1763,7 +1798,7 @@ message. The `suppPubInfo` is the KEK length in bits as 4 bytes, `00 00 01 00` (
 | `id-at-commonName` (`CN`)                       | 2.5.4.3                       |
 | `userId` (`UID`, RFC 4519)                      | 0.9.2342.19200300.100.1.1     |
 
-### 5.10.3 Strings and labels
+### 5.11.3 Strings and labels
 
 | Constant                 | Value                                                        |
 |--------------------------|--------------------------------------------------------------|
@@ -1777,7 +1812,7 @@ message. The `suppPubInfo` is the KEK length in bits as 4 bytes, `00 00 01 00` (
 | CA subject               | `CN=<org> Mail CA`                                           |
 | User subject             | `UID=<UserID base32>, CN=<display name>`                     |
 
-### 5.10.4 Fixed field values
+### 5.11.4 Fixed field values
 
 | Field                                                            | Value                                                                                  |
 |------------------------------------------------------------------|----------------------------------------------------------------------------------------|
@@ -1802,7 +1837,7 @@ message. The `suppPubInfo` is the KEK length in bits as 4 bytes, `00 00 01 00` (
 | `EC_PARAMS` (DER of the curve OID)                               | `06 0E 2A 86 24 02 01 01 01 01 03 06 01 01 02 06`                                      |
 | Server TLS                                                       | TLS 1.3 (RFC 9846), ECDSA P-384 certificate                                            |
 
-### 5.10.5 PKCS #11 constants (sisp11 v1.12, `pkcs11t-ua.h`)
+### 5.11.5 PKCS #11 constants (sisp11 v1.12, `pkcs11t-ua.h`)
 
 These identifiers are vendor extensions in the sisp11 header `pkcs11t-ua.h` (not part of OASIS PKCS #11 v3.2). All are
 offsets from the `*_VENDOR_DEFINED` base `0x80000000`.
