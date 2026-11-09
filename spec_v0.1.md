@@ -952,12 +952,13 @@ rv = C_FindObjectsInit(hSession, findTemplate, COUNT(findTemplate));
 CK_OBJECT_HANDLE certs[16];
 CK_ULONG         certCount = 0;
 
-rv = C_FindObjects(hSession, certs, 3, &certCount);
+rv = C_FindObjects(hSession, certs, COUNT(certs), &certCount);
 rv = C_FindObjectsFinal(hSession);
 ```
 
-The `certs` give room for 16 certificates: a token used for other purposes may hold other certificates too. The
-`&certCount` receives the number found.
+The `certs` give room for 16 certificates: a token used for other purposes may hold other certificates too, and
+`C_FindObjects` is asked for all of them (`COUNT(certs)`) so that ours are not missed. The `&certCount` receives the
+number found; if it equals `COUNT(certs)`, the token holds more and the call is repeated until it returns zero.
 
 Next, for each certificate, we read its identifier and DER. Expect `CKR_OK`; `CKR_BUFFER_TOO_SMALL` means a certificate
 larger than any of ours, which is skipped.
