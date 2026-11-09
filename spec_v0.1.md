@@ -243,6 +243,7 @@ Based on:
 - Storing and deleting (after the TTL) messages, attachments;
 - Keeping the directory exact, including removing revoked and expired certificates;
 - Authenticating every user before accepting a submission and issuing fresh nonces ([5.5](#55-authentication));
+- Rejecting a second submission of a `messageId` within `T_dup` ([5.7](#57-sending-protocol));
 - Exposing the TLS endpoint the client knows in advance ([5.5](#55-authentication));
 - Time ([5.1.1](#511-time));
 - Non-disclosure of messages metadata to third-parties and non-recipients.
@@ -1644,6 +1645,13 @@ Note that `Validate certificates` includes validating each recipient's public po
 ([5.10](#510-public-point-validation)) before it is passed to `DeriveKEK`. A recipient whose point is invalid is not
 sent to.
 
+The server MUST keep every accepted `messageId` for the duplicate window `T_dup` ([5.11.1](#5111-sizes-and-times))
+and MUST reject a submission whose `messageId` is already in that set. The `messageId` lives inside the signed `Payload`
+(check 8, [5.8.1](#581-verification-order)), so a message received by one user cannot be re-encrypted and resubmitted
+under a new id. A rejected duplicate from a different authenticated user than the original submitter is a security
+event and MUST be logged. The same submission repeated by the original submitter (a retry) is answered `Accepted`
+without storing a second copy.
+
 ## 5.8 Receiving protocol
 
 Assume the User has already established a TLS 1.3 session with the Server ([5.5](#55-authentication)). Then, to receive
@@ -1704,6 +1712,7 @@ sequenceDiagram
 | 9  | Own `UserID` in outer `recipients`                                                                                                                                                                           | INVALID                                                            |
 | 10 | `Payload.date` in [now − TTL − skew, now + skew] ([5.11.1](#5111-sizes-and-times))                                                                                                                           | INVALID                                                            |
 | 11 | Sender's `Cert_sig` is in the directory ([4.6](#46-certificate-management)) (lookup no older than `T_dir`, [5.11.1](#5111-sizes-and-times))                                                                  | SENDER_REVOKED (or UNKNOWN_STATUS if the directory is unreachable) |
+| 12 | `(from, messageId)` not accepted before within `T_dup` ([5.11.1](#5111-sizes-and-times)); the client SHOULD keep accepted pairs for `T_dup` across sessions                                                  | DUPLICATE (dropped silently)                                       |
 | —  | All checks passed                                                                                                                                                                                            | VALID                                                              |
 |    |                                                                                                                                                                                                              |                                                                    |
 
@@ -1768,8 +1777,9 @@ REJECTED ([5.8.1](#581-verification-order)), the recipient is not sent to, or th
 |-----------------------------------------|-------------------------|
 | TTL (used in the `date` check)          | 24 h                    |
 | Challenge validity                      | 60 s                    |
-| Clock skew tolerance                    | 5 min                   |
+| Clock skew tolerance                    | 5 min                   |w
 | `T_dir` (max age of a directory lookup) | TBD                     |
+| `T_dup` (duplicate `messageId` window)  | TTL + skew (24 h 5 min) |
 | CEK / attachment key                    | 32 B (Kalyna-256/256)   |
 | IV (CFB)                                | 32 B                    |
 | CFB feedback width `q`                  | 256 bits (full block)   |
