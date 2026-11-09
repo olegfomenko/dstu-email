@@ -1311,10 +1311,10 @@ KeyAgreeRecipientInfo ::= SEQUENCE {
 
 ```
 
-| Field          | Value                                                                                                                   |
-|----------------|-------------------------------------------------------------------------------------------------------------------------|
-| `kari.version` | 3 (following UA RFC 5652)                                                                                               |
-| `kari.ukm`     | 64 random bytes (additional entropy for KEK; also goes into `SharedInfo`, see [5.9 Key derivation](#59-key-derivation)) |
+| Field          | Value                                                                                                                                                                        |
+|----------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `kari.version` | 3 (following UA RFC 5652)                                                                                                                                                    |
+| `kari.ukm`     | 64 random bytes, carried into `SharedInfo.entityUInfo` ([5.9](#59-key-derivation)) so that the KDF input differs for every message even if an ephemeral key were ever reused |
 
 ##### OriginatorIdentifierOrKey
 
