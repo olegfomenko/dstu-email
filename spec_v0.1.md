@@ -1480,14 +1480,19 @@ Attribute ::= SEQUENCE {
 
 It MUST contain the following 3 items (DER-sorted on encoding):
 
-| # | Field        | Value                                                                                                           |
-|---|--------------|-----------------------------------------------------------------------------------------------------------------|
-| 0 | `attrType`   | 1.2.840.113549.1.9.3 (id-contentType)                                                                           |
-| 0 | `attrValues` | id-mail-payload                                                                                                 |
-| 1 | `attrType`   | 1.2.840.113549.1.9.5 (id-signingTime)                                                                           |
-| 1 | `attrValues` | UTCTime if 1950–2049, else GeneralizedTime                                                                      |
-| 2 | `attrType`   | 1.2.840.113549.1.9.4 (id-messageDigest)                                                                         |
-| 2 | `attrValues` | OCTET STRING(digest), 32 bytes: `Kupyna-256(eContent)`, see [EncapsulatedContentInfo](#encapsulatedcontentinfo) |
+| # | Field        | Value                                                                                                                                                                                                 |
+|---|--------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| 0 | `attrType`   | 1.2.840.113549.1.9.3 (id-contentType)                                                                                                                                                                 |
+| 0 | `attrValues` | id-mail-payload                                                                                                                                                                                       |
+| 1 | `attrType`   | 1.2.840.113549.1.9.5 (id-signingTime)                                                                                                                                                                 |
+| 1 | `attrValues` | UTCTime if 1950–2049, else GeneralizedTime                                                                                                                                                            |
+| 2 | `attrType`   | 1.2.840.113549.1.9.4 (id-messageDigest)                                                                                                                                                               |
+| 2 | `attrValues` | OCTET STRING(digest), 32 bytes: `Kupyna-256(DER(Payload))`, i.e. over the value octets of `eContent` without its OCTET STRING tag and length, see [EncapsulatedContentInfo](#encapsulatedcontentinfo) |
+
+**What is signed.** The signature covers the three attributes above, DER-encoded as a plain `SET OF` (first byte
+`31`). Inside `SignerInfo` the same attributes are tagged `[0] IMPLICIT` (first byte `A0`); that tag is replaced by
+`31` before hashing, on both sides. The `SignerInfo.signature` is the DSTU 4145 signature over `Kupyna-256` of this
+`SET OF` encoding ([5.2.8](#528-sign-message-signhash), [5.11.6](#5116-byte-layouts)).
 
 ### 5.6.4 Payload
 
