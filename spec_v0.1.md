@@ -65,6 +65,10 @@
         - [5.12.4 Fixed field values](#5124-fixed-field-values)
         - [5.12.5 PKCS #11 constants (sisp11 v1.12, `pkcs11t-ua.h`)](#5125-pkcs-11-constants-sisp11-v112-pkcs11t-uah)
         - [5.12.6 Byte layouts](#5126-byte-layouts)
+- [6. Assumptions and known problems](#6-assumptions-and-known-problems)
+    - [6.1 The server cannot verify who submitted a message](#61-the-server-cannot-verify-who-submitted-a-message)
+    - [6.2 Decrypted content is parsed before its signature is verified](#62-decrypted-content-is-parsed-before-its-signature-is-verified)
+    - [6.3 Certificate lifetimes are not reconciled with message and app lifetimes](#63-certificate-lifetimes-are-not-reconciled-with-message-and-app-lifetimes)
 
 # 1. Requirements
 
@@ -1953,3 +1957,31 @@ plain byte string: `messageDigest`, `blobHash`, SKI and UserID are compared byte
 #### ZZ in KDF input
 
 The byte order of `ZZ` in the KDF input ([5.9](#59-key-derivation)) is TBD.
+
+# 6. Assumptions and known problems
+
+The following are accepted for v0.1. The protocol above does not address them; they are recorded here so that they are
+not mistaken for omissions.
+
+## 6.1 The server cannot verify who submitted a message
+
+Nothing outside the ciphertext is signed and `OuterHeader` carries no sender. The server attributes a submission to the
+authenticated session and detects a resubmission by `messageId` ([5.7](#57-sending-protocol)), but it cannot prove
+that the submitter is the author. A party that obtains the ciphertext of a message before its real sender submits it
+is accepted as the submitter. Recipients are not affected: they verify authorship from the inner signature.
+
+## 6.2 Decrypted content is parsed before its signature is verified
+
+Kalyna CFB provides no integrity. The recipient parses the decrypted `SignedData` (check 4) before the signature over
+it is verified (check 6, [5.8.1](#581-verification-order)). The parser therefore runs on bytes controlled by an
+authenticated sender, or by a server that altered stored ciphertext. The protocol gives the recipient no way to reject
+altered ciphertext before parsing and relies on the parser being robust against malformed input.
+
+## 6.3 Certificate lifetimes are not reconciled with message and app lifetimes
+
+A certificate is valid only at the moment it is checked ([4.6](#46-certificate-management)). A message signed shortly
+before `Cert_sig` expires becomes INVALID for recipients who fetch it after the expiry, within the TTL. `UserID` is
+derived from the signing key, so renewing a user's certificates with new keys changes the user's identity. `CA_root`
+and the server's TLS certificate are pinned in the app, so replacing either requires an app release. Renewal of user
+certificates, rotation of `CA_root` and of the TLS certificate, and the maximum lifetime of a key pair are not defined
+in this document and are left to the implementation.
