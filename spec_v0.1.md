@@ -321,11 +321,12 @@ SubjectKeyIdentifier ::= KeyIdentifier
 KeyIdentifier        ::= OCTET STRING
 ```
 
-The SKI is the Kupyna-256 hash of the content of the `subjectPublicKey` BIT STRING, without the unused-bits byte. For
-the m = 257 curve:
+The SKI is the Kupyna-256 hash of the content of the `subjectPublicKey` BIT STRING, without the unused-bits byte. That
+content is already the DER OCTET STRING that holds the compressed point ([4.2](#42-certificate-profile),
+[5.11.6](#5116-byte-layouts)). For the m = 257 curve the input is 35 bytes:
 
 ```
-SKI = Kupyna-256( DER( OCTET STRING(subjectPublicKey without first byte) ) )
+SKI = Kupyna-256( 04 21 ‖ P )       -- P = the 33-byte compressed point, little-endian
 ```
 
 ## 4.4 UserID
@@ -1103,18 +1104,20 @@ We assume that the server accepts a CRL only if it verifies against the pinned C
 ## 5.5 Authentication
 
 As we cannot establish a TLS channel with DSTU cryptography, we have to rely on the server's TLS ECDSA P-384
-certificate. The client establishes a TLS 1.3 connection to the server, and then the server verifies the client's
-ownership of the certificate using the two-pass unilateral authentication mechanism of DSTU ISO/IEC 9798-3:2021
-([2.1](#21-ua-standards-register)). Using DSTU terminology: the server is the verifier, the client the
-claimant;`serverId`is the verifier's identifier;`issuedAt`, `userId`, and`channelBinding`are the signed text fields.
+certificate. The connection MUST be TLS 1.3 (RFC 9846); the client MUST NOT send the authentication below as 0-RTT early
+data, since the exporter value is only defined for the completed handshake. The client establishes a TLS 1.3 connection
+to the server, and then the server verifies the client's ownership of the certificate using the two-pass unilateral
+authentication mechanism of DSTU ISO/IEC 9798-3:2021 ([2.1](#21-ua-standards-register)). Using DSTU terminology: the
+server is the verifier, the client the claimant;`serverId`is the verifier's identifier;`issuedAt`, `userId`, and
+`channelBinding`are the signed text fields.
 
 ```mermaid
 sequenceDiagram
     participant T as Token
     participant C as User
     participant S as Server
-    C ->> C: Knows CA's TLS ECDSA P-384 certificate
-    C ->> S: TLS 1.3 handshake for CA's TLS cert
+    C ->> C: Pinned server TLS ECDSA P-384 certificate
+    C ->> S: TLS 1.3 handshake, server cert must equal the pin
     C ->> S: UserID
     S -->> C: Challenge(serverId, nonce, issuedAt)
     C ->> C: cb = TLS-Exporter("EXPORTER-Channel-Binding", 32)
@@ -1818,28 +1821,28 @@ REJECTED ([5.8.1](#581-verification-order)), the recipient is not sent to, or th
 
 ### 5.11.4 Fixed field values
 
-| Field                                                            | Value                                                                                  |
-|------------------------------------------------------------------|----------------------------------------------------------------------------------------|
-| `OuterHeader.version`, `Payload.version`                         | 1                                                                                      |
-| `OuterHeader.suiteId`, `Payload.suiteId`                         | 1                                                                                      |
-| `EnvelopedData.version`                                          | 2                                                                                      |
-| `KeyAgreeRecipientInfo.version`                                  | 3                                                                                      |
-| `SignedData.version`                                             | 3                                                                                      |
-| `SignerInfo.version`                                             | 3                                                                                      |
-| Certificate `version`                                            | v3                                                                                     |
-| CRL `version`                                                    | v2                                                                                     |
-| `basicConstraints`                                               | users: `cA = FALSE`; CA: `cA = TRUE, pathLen = 0`                                      |
-| `keyUsage`                                                       | `Cert_sig`: `digitalSignature`; `Cert_enc`: `keyAgreement`; CA: `keyCertSign, cRLSign` |
-| `DSTU4145Params`                                                 | `namedCurve` only, no `dke`                                                            |
-| `AlgorithmIdentifier.parameters` for signature, KDF scheme, wrap | `NULL`                                                                                 |
-| `Dstu7624Parameters`                                             | `{ iv = 32 random bytes }`; `q` is not encoded, fixed at 256 by Order No. 687          |
-| `SharedInfo.keyInfo`                                             | `{ id-dstu7624-wrap, NULL }`                                                           |
-| `SharedInfo.suppPubInfo`                                         | `00 00 01 00` (256 bits)                                                               |
-| KDF counter                                                      | `00 00 00 01`                                                                          |
-| `DER(SharedInfo)` length                                         | 95 B with UKM, 27 B without                                                            |
-| Cofactor `h` (m = 257 curve)                                     | 4                                                                                      |
-| `EC_PARAMS` (DER of the curve OID)                               | `06 0E 2A 86 24 02 01 01 01 01 03 06 01 01 02 06`                                      |
-| Server TLS                                                       | TLS 1.3 (RFC 9846), ECDSA P-384 certificate                                            |
+| Field                                                            | Value                                                                                   |
+|------------------------------------------------------------------|-----------------------------------------------------------------------------------------|
+| `OuterHeader.version`, `Payload.version`                         | 1                                                                                       |
+| `OuterHeader.suiteId`, `Payload.suiteId`                         | 1                                                                                       |
+| `EnvelopedData.version`                                          | 2                                                                                       |
+| `KeyAgreeRecipientInfo.version`                                  | 3                                                                                       |
+| `SignedData.version`                                             | 3                                                                                       |
+| `SignerInfo.version`                                             | 3                                                                                       |
+| Certificate `version`                                            | v3                                                                                      |
+| CRL `version`                                                    | v2                                                                                      |
+| `basicConstraints`                                               | users: `cA = FALSE`; CA: `cA = TRUE, pathLen = 0`                                       |
+| `keyUsage`                                                       | `Cert_sig`: `digitalSignature`; `Cert_enc`: `keyAgreement`; CA: `keyCertSign, cRLSign`  |
+| `DSTU4145Params`                                                 | `namedCurve` only, no `dke`                                                             |
+| `AlgorithmIdentifier.parameters` for signature, KDF scheme, wrap | `NULL`                                                                                  |
+| `Dstu7624Parameters`                                             | `{ iv = 32 random bytes }`; `q` is not encoded, fixed at 256 by Order No. 687           |
+| `SharedInfo.keyInfo`                                             | `{ id-dstu7624-wrap, NULL }`                                                            |
+| `SharedInfo.suppPubInfo`                                         | `00 00 01 00` (256 bits)                                                                |
+| KDF counter                                                      | `00 00 00 01`                                                                           |
+| `DER(SharedInfo)` length                                         | 95 B with UKM, 27 B without                                                             |
+| Cofactor `h` (m = 257 curve)                                     | 4                                                                                       |
+| `EC_PARAMS` (DER of the curve OID)                               | `06 0E 2A 86 24 02 01 01 01 01 03 06 01 01 02 06`                                       |
+| Server TLS                                                       | TLS 1.3 only (RFC 9846); ECDSA P-384 end-entity certificate pinned in the app; no 0-RTT |
 
 ### 5.11.5 PKCS #11 constants (sisp11 v1.12, `pkcs11t-ua.h`)
 
