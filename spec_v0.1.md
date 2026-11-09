@@ -1645,6 +1645,12 @@ Note that `Validate certificates` includes validating each recipient's public po
 ([5.10](#510-public-point-validation)) before it is passed to `DeriveKEK`. A recipient whose point is invalid is not
 sent to.
 
+`Validate certificates` also binds the returned certificates to the requested identity. For every looked-up `UserID`
+the sender MUST check that `Kupyna-256(DER(SPKI(Cert_sig)))` equals that `UserID` ([4.4](#44-userid)) and that the
+subject `UID` of `Cert_enc` equals it as well ([4.2](#42-certificate-profile)). Both certificates are CA-signed, so the
+server cannot forge them, but without these checks it could return another user's genuine pair and the message would be
+encrypted to the wrong key. On any mismatch the message is not sent.
+
 The server MUST keep every accepted `messageId` for the duplicate window `T_dup` ([5.11.1](#5111-sizes-and-times))
 and MUST reject a submission whose `messageId` is already in that set. The `messageId` lives inside the signed `Payload`
 (check 8, [5.8.1](#581-verification-order)), so a message received by one user cannot be re-encrypted and resubmitted
