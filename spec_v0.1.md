@@ -1158,7 +1158,7 @@ AuthTBS ::= SEQUENCE {
 The server verifies:
 
 1. The nonce was issued by it, is unused, and `now − issuedAt ≤ 60 s` ([5.12.1](#5121-sizes-and-times)).
-2. `Cert_sig` for `UserID` is in the directory ([4.6](#46-certificate-management)) and passes path validation to the
+2. `Cert_sig` for `UserID` is not revoked ([4.6](#46-certificate-management)) and passes path validation to the
    pinned CA ([4.5](#45-ca)), conforming to the profile ([4.2](#42-certificate-profile)).
 3. The signature is valid over `AuthTBS`, rebuilt with the server's own `serverId`, `nonce`, and `cb`. The
    `signature` is the 64-byte signature of [5.12.6](#5126-byte-layouts).
