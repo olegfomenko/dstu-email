@@ -1193,7 +1193,7 @@ opaque, adds it to every request ([5.7](#57-sending-protocol), [5.8](#58-receivi
 the pinned server([5.12.4](#5124-fixed-field-values)), keeps it in memory only, and discards it at exit.
 
 On every request the server verifies the token without any stored session state: `mac` under `K_session` (constant-time
-comparison), `context`, `expiresAt > now`, and that `Cert_sig` for `userId` is still in the directory
+comparison), `context`, `expiresAt > now`, and that `Cert_sig` for `userId` not revoked
 ([4.6](#46-certificate-management)), which refuses the tokens of a revoked user without a revocation list
 ([5.4](#54-revocation)). A request that fails any of these MUST be refused and the client re-authenticates.
 
