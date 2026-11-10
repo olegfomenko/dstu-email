@@ -247,7 +247,8 @@ Based on:
 - Availability of the mailbox and the directory;
 - Storing and deleting (after the TTL) messages, attachments;
 - Keeping the directory exact, including removing revoked and expired certificates;
-- Authenticating every user before accepting a submission and issuing fresh nonces ([5.5](#55-authentication));
+- Authenticating every user before accepting a submission, issuing fresh nonces and session tokens, and refusing
+  requests without a valid token ([5.5](#55-authentication));
 - Rejecting a second submission of a `messageId` within `T_dup` ([5.7](#57-sending-protocol));
 - Exposing the TLS endpoint the client knows in advance ([5.5](#55-authentication));
 - Time ([5.1.1](#511-time));
@@ -1092,7 +1093,7 @@ sequenceDiagram
     TCA -->> CA: CertificateList
     CA ->> S: CertificateList
     S ->> S: Verify signature, remove listed<br/>Cert_sig and Cert_enc from records
-    S ->> S: Close sessions of the UserID,<br/>refuse new sessions and deliveries
+    S ->> S: Invalidate session tokens of the UserID,<br/>refuse new sessions and deliveries
     S -->> C: Observers updates<br/>(before sending, on receiving)
 ```
 
@@ -1132,7 +1133,7 @@ sequenceDiagram
     T -->> C: signature
     C ->> S: signature
     S ->> S: Verify
-    S -->> C: Authenticated, serverTime
+    S -->> C: sessionToken, serverTime
 ```
 
 ```asn1
@@ -1165,8 +1166,16 @@ The server verifies:
 TLS exporter is a function that creates a secret value derived from the TLS connection secret. This value is the same on
 both sides, which allows us to bind AuthTBS to the concrete TLS channel.
 
-The authenticated state is valid only on this TLS connection. Any new connection requires a new authentication. Channel
-binding prevents relaying a challenge to another connection.
+Channel binding ties the signed response to the TLS connection on which the challenge was received, so a challenge
+cannot be relayed to another connection.
+
+On success the server issues a session token: 32 random bytes, opaque to the client, bound on the server to the
+`UserID` and to an expiry `now + T_session` ([5.12.1](#5121-sizes-and-times)). The client adds the token to each
+subsequent request ([5.7](#57-sending-protocol), [5.8](#58-receiving-protocol)) over any TLS connection to the pinned
+server ([5.12.4](#5124-fixed-field-values)). Requests without a valid token MUST be refused. The client keeps the token
+in memory only and discards it at exit. The server invalidates a token when it expires and re-authenticates. The token
+is bearer material protected in transit by the pinned TLS connection. Its lifetime bounds the damage from a token leaked
+on a compromised device.
 
 ## 5.6 Message structure
 
@@ -1580,7 +1589,7 @@ bottom by `attachments[i].blobId` ([5.6.4](#564-payload)), and the two MUST be e
 
 ## 5.7 Sending protocol
 
-Assume the User has already established a TLS 1.3 session with the Server ([5.5](#55-authentication)). Then, to send a
+Assume the User holds a valid session token ([5.5](#55-authentication)) and sends it with every request. Then, to send a
 message, the user runs the protocol below. Note that during the protocol, we generate any randomness of `n` bytes in the
 following way (`Token.Random` is [5.2.10](#5210-get-random-bytes-randomn)):
 
@@ -1666,8 +1675,9 @@ without storing a second copy.
 
 ## 5.8 Receiving protocol
 
-Assume the User has already established a TLS 1.3 session with the Server ([5.5](#55-authentication)). Then, to receive
-a message, the user runs the protocol below. Note that the user MUST reject the message if any step or validation fails
+Assume the User holds a valid session token ([5.5](#55-authentication)) and sends it with every request. Then, to
+receive a message, the user runs the protocol below. Note that the user MUST reject the message if any step or
+validation fails
 ([5.8.1](#581-verification-order)). By default, it is assumed that all DERs and constants MUST be verified according to
 the specifications in present document ([5.12](#512-parameters-and-constants)).
 
@@ -1811,6 +1821,8 @@ REJECTED ([5.8.1](#581-verification-order)), the recipient is not sent to, or th
 |-----------------------------------------|-------------------------|
 | TTL (used in the `date` check)          | 24 h                    |
 | Challenge validity                      | 60 s                    |
+| `T_session` (session token lifetime)    | TBD                     |
+| Session token                           | 32 B random             |
 | Clock skew tolerance                    | 5 min                   |w
 | `T_dir` (max age of a directory lookup) | TBD                     |
 | `T_dup` (duplicate `messageId` window)  | TTL + skew (24 h 5 min) |
