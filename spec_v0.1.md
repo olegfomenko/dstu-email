@@ -245,7 +245,7 @@ Based on:
 **Trusted for**:
 
 - Availability of the mailbox and the directory;
-- Storing and deleting (after the TTL) messages, attachments;
+- Storing and deleting (after the TTL) messages together with their attachments ([5.7](#57-sending-protocol));
 - Keeping the directory exact, including removing revoked and expired certificates;
 - Authenticating every user before accepting a submission, issuing fresh nonces and session tokens, and refusing
   requests without a valid token ([5.5](#55-authentication));
@@ -1696,6 +1696,11 @@ and MUST reject a submission whose `messageId` is already in that set. The `mess
 under a new id. A rejected duplicate from a different authenticated user than the original submitter is a security
 event and MUST be logged. The same submission repeated by the original submitter (a retry) is answered `Accepted`
 without storing a second copy.
+
+Blobs have no lifetime of their own. The client submits `OuterEnvelope` first; the server records the `blobIds` it
+declares ([5.6.1](#561-outerenvelope)) and accepts a blob upload only for one of those ids and only while the message
+exists. Blobs are deleted together with their message when the TTL expires, whether or not every declared blob was
+uploaded.
 
 ## 5.8 Receiving protocol
 
