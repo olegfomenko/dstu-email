@@ -1,7 +1,5 @@
 # Server API v1
 
-Status: Draft · 2026-11-10
-
 This document defines how the clients, the CA and the server exchange the structures of the messenger protocol
 (`spec_v0.1.md`, to which this API corresponds). It adds no cryptography: every server check below enforces a rule of
 that protocol.
