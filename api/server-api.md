@@ -1,0 +1,348 @@
+# Server API v1
+
+Status: Draft · 2026-11-10
+
+This document defines how the clients, the CA and the server exchange the structures of the messenger protocol
+(`spec_v0.1.md`, to which this API corresponds). It adds no cryptography: every server check below enforces a rule of
+that protocol.
+
+## Transport rules
+
+1. **TLS.** TLS 1.3 only (RFC 9846). The client accepts only the server end-entity certificate pinned in the app
+   (ECDSA P-384) and sends nothing on a connection that fails the pin. No 0-RTT: the server accepts no early data and
+   the client sends none.
+
+2. **HTTP.** HTTP/2 (ALPN `h2`) or HTTP/1.1 (ALPN `http/1.1`). Responses are never compressed, cached or redirected.
+   The server sends `Cache-Control: no-store`, sets no cookies and answers no request with a redirect.
+
+3. **Paths.** Every operation is a fixed path under `/v1`, listed under [API](#api).
+
+4. **Bodies.** A DER body is `application/x-der` and holds exactly one DER value of the `MailApi` type named in the
+   operations table, with no trailing bytes. Parsing is strict DER: indefinite lengths, non-minimal lengths and encoded
+   `DEFAULT` values are rejected. Blob bodies are `application/octet-stream` and hold the ciphertext bytes.
+
+5. **Session token.** Every operation whose caller is "User, session" in the operations table carries
+   `Authorization: Bearer <t>`, where `<t>` is `base64url(DER(SessionToken))` (RFC 4648 §5, no padding, no line
+   breaks). The token comes from *Submit auth response*, works over any TLS connection to the pinned server, and the
+   client keeps it in memory only. On every operation with a session, before reading the body, the server verifies the
+   token: `mac` under `K_session` (constant-time comparison), `context` = `"MAIL-SESSION-v1"`, `expiresAt` > now, and
+   `Cert_sig` of `userId` still listed in the directory.
+
+6. **CA uploads.** *CA upload certificates* and *CA upload CRL* take no session. Their content is signed by the CA key,
+   and the server verifies it against `CA_root`, which it holds from configuration. The upload may therefore come from
+   any host, and the CA machine stays offline.
+
+7. **Errors.** Status codes are 200, 400, 401, 403, 404, 409 and 503 only. Success is always 200. Every other status
+   carries a DER `ApiError` body (`application/x-der`). Each `ApiErrorReason` maps to one status, given in the module.
+   On 401 the client authenticates again, on 403 it stops and shows the reason, and on 503 it retries later with
+   backoff. Every server fault, overload or unreachable store is `503 unknownStatus` and reveals nothing more.
+
+8. **Time.** Every time value is `GeneralizedTime` in UTC, `YYYYMMDDHHMMSSZ`. The `serverTime` of
+   *Submit auth response* gives the client its clock offset.
+
+9. **Limits.** These are fixed for API v1 and are the same on every server:
+    - DER body of *Submit message*: at most 1 MiB;
+    - every other DER request body: at most 64 KiB;
+    - blob: at most 64 MiB;
+    - `OuterHeader.recipients`: at most 64 entries, and so at most 64 `UserID`s per *Lookup certificates*;
+    - `OuterHeader.blobIds`: at most 32 entries;
+    - *List new messages*: at most 100 entries per response.
+
+## MailApi module
+
+The module is self-contained. The protocol structures it carries (`UserID`, `MessageID`, `BlobID`, `OuterEnvelope`,
+`SessionToken`) are repeated here exactly as the protocol defines them; `Certificate` and `CertificateList` are those
+of RFC 5280.
+
+`ApiErrorReason` reuses the outcome names of the protocol where the meaning is the same. ASN.1 identifiers start with
+a lowercase letter and cannot contain `_`, which gives the camel case:
+
+| Protocol outcome | `ApiErrorReason` |
+|------------------|------------------|
+| REJECTED         | `rejected`       |
+| INVALID          | `invalid`        |
+| SENDER_REVOKED   | `senderRevoked`  |
+| DUPLICATE        | `duplicate`      |
+| UNKNOWN_STATUS   | `unknownStatus`  |
+
+*Upload blob* has no DER request, because its body is the blob. *Fetch blob* has no DER response for the same reason.
+
+The module is one ASN.1 module: the blocks in this section plus the request and response blocks under each
+endpoint in [API](#api); `END` closes it after the errors block.
+
+#### Module header
+
+```asn1
+MailApi DEFINITIONS IMPLICIT TAGS ::=
+BEGIN
+
+IMPORTS
+  Certificate, CertificateList
+    FROM PKIX1Explicit88 { iso(1) identified-organization(3) dod(6)
+      internet(1) security(5) mechanisms(5) pkix(7) id-mod(0)
+      id-pkix1-explicit(18) };
+```
+
+#### Protocol structures carried by the API
+
+```asn1
+UserID    ::= OCTET STRING (SIZE (32))      -- Kupyna-256 of the DER SubjectPublicKeyInfo of Cert_sig
+MessageID ::= OCTET STRING (SIZE (16))      -- random, chosen by the sender
+BlobID    ::= OCTET STRING (SIZE (16))      -- random, chosen by the sender
+
+OuterEnvelope ::= SEQUENCE {
+  header        OuterHeader,
+  content       ContentInfo }               -- id-envelopedData; the server does not parse it
+
+OuterHeader ::= SEQUENCE {
+  version       INTEGER (1),
+  suiteId       INTEGER (1),
+  messageId     MessageID,
+  recipients    SEQUENCE SIZE (1..MAX) OF UserID,   -- sender included
+  blobIds       SEQUENCE OF BlobID }                 -- attachments, in index order
+
+ContentInfo ::= SEQUENCE {
+  contentType   OBJECT IDENTIFIER,
+  content       [0] EXPLICIT ANY DEFINED BY contentType }
+
+SessionToken ::= SEQUENCE {
+  body          SessionTokenBody,
+  mac           OCTET STRING (SIZE (32)) }  -- Kupyna-256-KMAC(K_session, DER(body))
+
+SessionTokenBody ::= SEQUENCE {
+  context       UTF8String,                 -- "MAIL-SESSION-v1"
+  userId        UserID,
+  issuedAt      GeneralizedTime,
+  expiresAt     GeneralizedTime,            -- issuedAt + T_session
+  nonce         OCTET STRING (SIZE (16)) }
+```
+
+#### Errors
+
+```asn1
+-- Every non-200 response
+ApiError ::= SEQUENCE {
+  reason        ApiErrorReason,
+  userIds       SEQUENCE OF UserID,        -- recipientUnknown: those recipients; else empty
+  blobIds       SEQUENCE OF BlobID }       -- blobUnknown: that blob; else empty
+
+ApiErrorReason ::= ENUMERATED {
+  rejected             (1),   -- 400  malformed request: transport rules, DER, version, field rules
+  invalid              (2),   -- 400  uploaded certificate or CRL fails profile, CA signature or validity
+  sessionInvalid       (3),   -- 401  session token missing, malformed, wrong mac or context, or expired
+  challengeInvalid     (4),   -- 401  nonce not issued, already used, or older than 60 s
+  authenticationFailed (5),   -- 401  Cert_sig fails validation or AuthTBS signature invalid
+  senderRevoked        (6),   -- 403  caller's Cert_sig is not in the directory
+  notRecipient         (7),   -- 403  caller is not in OuterHeader.recipients
+  notFound             (8),   -- 404  no such path, message or blob for the caller
+  recipientUnknown     (9),   -- 404  a recipient is not in the directory; see userIds
+  blobUnknown          (10),  -- 404  blobId is not declared by an unexpired message of the caller; see blobIds
+  duplicate            (11),  -- 409  messageId, blobId or UserID already taken
+  certificateRevoked   (12),  -- 409  certificate or UserID was removed by a CRL
+  staleCrl             (13),  -- 409  cRLNumber not greater than the last applied
+  unknownStatus        (14) } -- 503  server cannot answer now; retry later
+
+END
+```
+
+## API
+
+Every operation is `POST` with a DER body unless stated otherwise. The response on success is 200 with the named
+response type. Failures are listed per operation as status and `ApiErrorReason`; they are evaluated in the order
+given, after transport rules 3 to 7, and the first failure is the answer. Blobs belong to the message that declares
+them: the message is submitted first, each declared blob is uploaded afterwards, and all of them are deleted with the
+message at the TTL. A message is listed to its recipients only once every declared blob has been uploaded.
+
+### Get challenge `POST /v1/auth/challenge`
+
+Starts an authentication: the server issues a fresh challenge for the user. Any user can call
+it with no session token required.
+
+```asn1
+GetChallengeRequest ::= SEQUENCE {
+  userId        UserID }
+
+GetChallengeResponse ::= SEQUENCE {
+  serverId      UTF8String,                -- the server's DNS name; AuthTBS.serverId
+  nonce         OCTET STRING (SIZE (32)),  -- AuthTBS.nonce
+  issuedAt      GeneralizedTime }          -- AuthTBS.issuedAt
+```
+
+**Failures:** `403 senderRevoked` when `Cert_sig` of `userId` is not in the directory.
+
+### Submit auth response `POST /v1/auth/response`
+
+Completes the authentication with the token's signature and returns the session token. Called
+by the user that got the challenge, on the same TLS connection, because `AuthTBS` carries the exporter value
+of that connection. The nonce is used up whatever the outcome.
+
+```asn1
+AuthenticateRequest ::= SEQUENCE {
+  nonce         OCTET STRING (SIZE (32)),  -- from GetChallengeResponse
+  signature     OCTET STRING (SIZE (64)) } -- DSTU 4145 signature over Kupyna-256(DER(AuthTBS)), r ‖ s little-endian
+
+AuthenticateResponse ::= SEQUENCE {
+  sessionToken  SessionToken,
+  serverTime    GeneralizedTime }
+```
+
+**Failures:** `401 challengeInvalid` when the nonce was not issued by this server, was already used, or
+`now − issuedAt > 60 s`; `403 senderRevoked` when `Cert_sig` of the stored `userId` is no longer in the directory;
+`401 authenticationFailed` when `Cert_sig` fails the certificate profile or path validation to `CA_root`, or when the
+signature does not verify over `AuthTBS` rebuilt from `"MAIL-AUTH-v1"`, the server's `serverId`, the stored `nonce`,
+`issuedAt`, `userId` and the exporter value of this connection.
+
+### Lookup certificates `POST /v1/certificates/lookup`
+
+Returns the certificate pair of each requested user, for encrypting to them. Called by
+the user with a session token.
+
+```asn1
+LookupCertificatesRequest ::= SEQUENCE {
+  userIds       SEQUENCE SIZE (1..64) OF UserID }
+
+LookupCertificatesResponse ::= SEQUENCE {
+  found         SEQUENCE OF UserCertificates }  -- unlisted UserIDs are absent
+
+UserCertificates ::= SEQUENCE {
+  certSig       Certificate,               -- Cert_sig
+  certEnc       Certificate }              -- Cert_enc
+```
+
+**Failures:** `400 rejected` when `userIds` has a repeated value.
+
+### Submit message `POST /v1/messages`
+
+Stores a message and places it in the mailbox of every recipient. Called by the user with a
+session token (the sender, who must be among the recipients).
+
+```asn1
+SubmitMessageRequest ::= OuterEnvelope
+
+SubmitMessageResponse ::= SEQUENCE {
+  messageId     MessageID,
+  submittedAt   GeneralizedTime }          -- deleted at submittedAt + TTL
+```
+
+**Failures:** `400 rejected` when `header.version` or `header.suiteId` is not 1, `content.contentType` is not
+`id-envelopedData`, `content.content` is not one DER value, or `recipients` (at most 64) or `blobIds` (at most 32)
+has a repeated value; `409 duplicate` when `messageId` was accepted within `T_dup` by another submitter or with a
+different body (logged as a security event when the submitter differs); `403 notRecipient` when the caller is not in
+`recipients`; `404 recipientUnknown` when a recipient has no `Cert_sig` and `Cert_enc` in the directory, with every
+such recipient in `userIds`.
+
+**On success**, in one transaction: stores the body as received, records every `blobId` of `header.blobIds` as
+awaiting upload, adds the message to the mailbox of every recipient with the next cursor value (visible once every
+declared blob is uploaded, at once when `blobIds` is empty), and keeps `messageId` until `submittedAt + T_dup`.
+
+### Upload blob `PUT /v1/blobs/{blobId}`
+
+Body `application/octet-stream`. Uploads one attachment of an already submitted message.
+Called by the user with a session token (the submitter of the message that declares the blob).
+
+```asn1
+UploadBlobResponse ::= SEQUENCE {
+  blobId        BlobID,
+  size          INTEGER (0..MAX) }         -- bytes stored
+```
+
+**Failures:** `400 rejected` when `{blobId}` is malformed or the body exceeds 64 MiB; `404 blobUnknown` when the id
+is not declared in `header.blobIds` of an unexpired message submitted by the caller, with the id in `blobIds`;
+`409 duplicate` when the blob was already uploaded with different bytes.
+
+**On success:** the bytes are stored under the message and deleted with it at the TTL. When this was the last
+awaited blob, the message becomes visible to its recipients.
+
+### List new messages `POST /v1/messages/list`
+
+Returns the mailbox entries added after a cursor. Called by the user with a session token.
+
+```asn1
+ListMessagesRequest ::= SEQUENCE {
+  cursor        MailboxCursor }
+
+ListMessagesResponse ::= SEQUENCE {
+  messages      SEQUENCE SIZE (0..100) OF MailboxEntry,  -- ascending order
+  cursor        MailboxCursor,             -- send in the next request
+  more          BOOLEAN }                  -- TRUE: more entries follow cursor
+
+MailboxEntry ::= SEQUENCE {
+  messageId     MessageID,
+  submittedAt   GeneralizedTime }
+
+MailboxCursor ::= INTEGER (0..MAX)         -- 0: from the oldest stored message
+```
+
+**Failures:** none beyond the transport rules.
+
+### Fetch message `POST /v1/messages/fetch`
+
+Returns one message for verification and decryption. Called by the user with a session
+token (a recipient of the message).
+
+```asn1
+FetchMessageRequest ::= SEQUENCE {
+  messageId     MessageID }
+
+FetchMessageResponse ::= OuterEnvelope     -- the bytes as submitted
+```
+
+**Failures:** `404 notFound` when the message does not exist, is not visible, has expired, or the caller is not in
+its `recipients`. All cases give the same answer.
+
+### Fetch blob `POST /v1/blobs/fetch`
+
+Response `application/octet-stream`. Returns one attachment. Called by the user with a session
+token (a recipient of the message that declares the blob).
+
+```asn1
+FetchBlobRequest ::= SEQUENCE {
+  blobId        BlobID }
+```
+
+**Failures:** `404 notFound` when the blob has not been uploaded or is not declared by an unexpired, visible message
+whose `recipients` contain the caller.
+
+### CA upload certificates `POST /v1/ca/certificates`
+
+Lists a newly enrolled user in the directory. Called by the CA with no session token. The CA
+signatures on the certificates authenticate the content, so the upload may come from any host and the CA machine stays
+offline.
+
+```asn1
+UploadCertificatesRequest ::= UserCertificates
+
+UploadCertificatesResponse ::= SEQUENCE {
+  userId        UserID }                   -- the listed UserID
+```
+
+**Failures:** `400 invalid` when either certificate fails the certificate profile (including keyUsage
+`digitalSignature` and `keyAgreement` and the SKI), is not signed by `CA_root`, or now is outside the validity of
+either or of `CA_root`, or when the subject `UID` of both does not equal
+`Kupyna-256(DER(certSig.subjectPublicKeyInfo))` or the two subjects differ; `409 certificateRevoked` when a serial
+number is in the last applied CRL or a CRL has removed this `UserID`; `409 duplicate` when the `UserID` is listed
+with a different pair.
+
+**On success:** the pair is listed under the `UserID` with the display name from the subject `CN`.
+
+### CA upload CRL `POST /v1/ca/crl`
+
+Applies a revocation list. Called by the CA, with no session token. The CA signature on the CRL
+authenticates the content.
+
+```asn1
+UploadCrlRequest ::= CertificateList
+
+UploadCrlResponse ::= SEQUENCE {
+  crlNumber     INTEGER (0..MAX),          -- the applied cRLNumber
+  removed       SEQUENCE OF UserID }       -- users removed by this CRL
+```
+
+**Failures:** `400 invalid` when the CRL is not v2 with `Dstu4145WithDstu7564(256)pb`, `issuer` equal to the subject
+of `CA_root` and the extensions `cRLNumber` and `authorityKeyIdentifier`, or when its signature does not verify with
+`CA_root`; `409 staleCrl` when `cRLNumber` is not greater than the last applied one.
+
+**On success**, in one transaction: removes both certificates of every `UserID` that has a certificate serial in
+`revokedCertificates`, records those `UserID`s as removed for good, and stores the CRL as the last applied. From then
+on their session tokens fail the session check, their challenges fail, and they are refused as recipients. Stored
+messages stay until they expire.

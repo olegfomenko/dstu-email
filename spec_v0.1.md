@@ -1699,8 +1699,9 @@ without storing a second copy.
 
 Blobs have no lifetime of their own. The client submits `OuterEnvelope` first; the server records the `blobIds` it
 declares ([5.6.1](#561-outerenvelope)) and accepts a blob upload only for one of those ids and only while the message
-exists. Blobs are deleted together with their message when the TTL expires, whether or not every declared blob was
-uploaded.
+exists. The server lists a message to its recipients only once every declared blob has been uploaded, at once when
+none is declared. Blobs are deleted together with their message when the TTL expires, whether or not every declared
+blob was uploaded.
 
 ## 5.8 Receiving protocol
 
