@@ -1935,7 +1935,7 @@ REJECTED ([5.8.1](#581-verification-order)), the recipient is not sent to, or th
 | `SharedInfo.suppPubInfo`                                         | `00 00 01 00` (256 bits)                                                                |
 | KDF counter                                                      | `00 00 00 01`                                                                           |
 | `DER(SharedInfo)` length                                         | 95 B with UKM, 27 B without                                                             |
-| `IV1` (`Dstu7624Wrap` outer IV, Order No. 687 item 15)           | TBD (256-bit constant from the order text)                                              |
+| `IV1` (`Dstu7624Wrap` outer IV, Order No. 687 item 15)           | `6973271D6E611D06616715046C65504C2020004F6D68011F65610C0C73734714` (hex, as serialized) |
 | Cofactor `h` (m = 257 curve)                                     | 4                                                                                       |
 | `EC_PARAMS` (DER of the curve OID)                               | `06 0E 2A 86 24 02 01 01 01 01 03 06 01 01 02 06`                                       |
 | Server TLS                                                       | TLS 1.3 only (RFC 9846); ECDSA P-384 end-entity certificate pinned in the app; no 0-RTT |
