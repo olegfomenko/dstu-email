@@ -1,0 +1,11 @@
+/* Headers of uapkic that the Rust side binds. Everything else in the library stays out of the bindings. */
+#include "byte-array.h"
+#include "uapkic-errors.h"
+#include "ec-default-params.h"
+#include "ec.h"
+#include "dstu4145.h"
+#include "dstu7564.h"
+#include "dstu7624.h"
+#include "hash.h"
+#include "keywrap.h"
+#include "drbg.h"

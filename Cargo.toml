@@ -1,0 +1,14 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/uapkic-sys",
+    "crates/uapkic",
+]
+
+[workspace.package]
+edition = "2021"
+license = "UNLICENSED"
+publish = false
+
+[profile.release]
+lto = "thin"
