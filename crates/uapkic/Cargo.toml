@@ -8,6 +8,7 @@ description = "Safe Rust wrapper over the uapkic C library: Kupyna-256 (+KMAC), 
 
 [dependencies]
 uapkic-sys = { path = "../uapkic-sys" }
+thiserror = "2"
 
 [dev-dependencies]
 hex = "0.4"

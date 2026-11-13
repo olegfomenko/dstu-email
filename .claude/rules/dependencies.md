@@ -5,6 +5,7 @@
   operator's approval.
 - New crates need the operator's approval. Acceptable sources are projects with a track record and more than one
   maintainer, such as RustCrypto, rustls, cryptoki and uniffi. Single-author cryptographic crates are not used.
+  Approved utility crates: `thiserror`, `zeroize`.
 - `third_party/uapki` is a pinned git submodule. Never edit files inside it and never move the pin without approval.
   Anything the library lacks is written in our own crates.
 - `unsafe` is allowed only in `crates/uapkic-sys` and `crates/uapkic`; every `unsafe` block carries a `// SAFETY:`

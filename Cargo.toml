@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/uapkic-sys",
     "crates/uapkic",
+    "crates/crypto",
 ]
 
 [workspace.package]

@@ -23,11 +23,30 @@ pub type CompressedPoint = [u8; FIELD_LEN];
 /// A signature `r ‖ s`.
 pub type Signature = [u8; SIG_LEN];
 
+/// The order `n` of the base point of the m = 257 curve, little-endian (from
+/// `uapkic/src/ec-default-params.c`, `EC_PARAMS_DSTU4145_M257_PB`):
+/// `n = 0x800000000000000000000000000000006759213AF182E987D3E17714907D470D`.
+pub const ORDER_LE: [u8; SCALAR_LEN] = [
+    0x0d, 0x47, 0x7d, 0x90, 0x14, 0x77, 0xe1, 0xd3, 0x87, 0xe9, 0x82, 0xf1, 0x3a, 0x21, 0x59, 0x67,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80,
+];
+
 /// An affine point with both coordinates, as the library consumes it.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Point {
     pub x: [u8; FIELD_LEN],
     pub y: [u8; FIELD_LEN],
+}
+
+impl Point {
+    /// `−P`. On a binary curve `y² + xy = x³ + ax² + b` the negative of `(x, y)` is `(x, x + y)`.
+    pub fn negate(&self) -> Point {
+        let mut y = self.y;
+        for (yi, xi) in y.iter_mut().zip(self.x.iter()) {
+            *yi ^= xi;
+        }
+        Point { x: self.x, y }
+    }
 }
 
 /// The curve context. Not `Sync`: signing and verification set key state inside it.
@@ -157,6 +176,48 @@ impl Curve257 {
         let _zy = zy.take("zy")?;
         let zx_be = zx.take("zx")?.to_vec();
         fixed::<FIELD_LEN>(&rev(&zx_be), "Z.x")
+    }
+
+    /// The library's public key check, DSTU 4145 §10.1: `Q ≠ O`, coordinates in the field, `Q` on the
+    /// curve, `n · Q = O`. `ec_init_verify` and `ec_dh` run it on every point they receive; this
+    /// exposes it on its own, as `ec_dh` with the scalar 1 and no cofactor, whose only effect on a
+    /// valid point is that check. Fails with [`Error::InvalidPublicKey`].
+    pub fn check_public_key(&self, q: &Point) -> Result<()> {
+        let mut one = [0u8; SCALAR_LEN];
+        one[0] = 1;
+        self.multiply(&one, q).map(|_| ())
+    }
+
+    /// Plain scalar multiplication `k · Q` without the cofactor, both coordinates. The library checks
+    /// `Q` as in [`Self::check_public_key`] first. Returns [`Error::Infinity`] when the product is the
+    /// point at infinity, which the library reports as `RET_INVALID_PARAM`.
+    pub fn multiply(&self, k: &PrivateKey, q: &Point) -> Result<Point> {
+        const RET_INVALID_PARAM: i32 = sys::RET_INVALID_PARAM as i32;
+        let k = Ba::from_slice(&rev(k))?;
+        let (qx, qy) = (Ba::from_slice(&rev(&q.x))?, Ba::from_slice(&rev(&q.y))?);
+        let (mut zx, mut zy) = (Out::new(), Out::new());
+        // SAFETY: as in `ecdh_cofactor`, with `with_cofactor = false`.
+        let code = unsafe {
+            sys::ec_dh(
+                self.ctx,
+                false,
+                k.as_ptr(),
+                qx.as_ptr(),
+                qy.as_ptr(),
+                zx.slot(),
+                zy.slot(),
+            )
+        };
+        if code == RET_INVALID_PARAM {
+            return Err(Error::Infinity);
+        }
+        check(code)?;
+        let x_be = zx.take("zx")?.to_vec();
+        let y_be = zy.take("zy")?.to_vec();
+        Ok(Point {
+            x: fixed::<FIELD_LEN>(&rev(&x_be), "kQ.x")?,
+            y: fixed::<FIELD_LEN>(&rev(&y_be), "kQ.y")?,
+        })
     }
 }
 

@@ -1,0 +1,247 @@
+use crypto::backend::{KeyBackend, KeyUsage};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use crypto::soft::{MemoryStore, SecretStore, SoftBackend};
+use crypto::{kdf, key_id, point, random, Error, PointRejection};
+use uapkic::dstu4145::{Curve257, ORDER_LE};
+use uapkic::hash;
+use zeroize::Zeroizing;
+
+// ---- KDF (5.9) ----
+
+#[test]
+fn kdf_is_kupyna_over_zz_counter_sharedinfo() {
+    let z: [u8; 33] = core::array::from_fn(|i| (i as u8).wrapping_mul(3).wrapping_add(1));
+    let si = b"\x30\x1b\x30\x0f\x06\x0b\x2a\x86\x24\x02\x01\x01\x01\x01\x01\x03\x0b\x05\x00\xa2\x06\x04\x04\x00\x00\x01\x00";
+    let mut input = Vec::new();
+    input.extend_from_slice(&z);
+    input.extend_from_slice(&[0, 0, 0, 1]);
+    input.extend_from_slice(si);
+    assert_eq!(kdf::kek(&z, si).unwrap(), hash::kupyna256(&input).unwrap());
+    assert_ne!(kdf::kek(&z, b"other").unwrap(), kdf::kek(&z, si).unwrap());
+}
+
+// ---- Point validation (5.11) ----
+
+#[test]
+fn order_constant_matches_the_curve() {
+    // (n − 1)·Q = −Q for every point of order n, so the constant and the negation rule are both
+    // checked at once against the library's arithmetic.
+    let curve = Curve257::new().unwrap();
+    let d = curve.generate_private_key().unwrap();
+    let q = curve.public_key(&d).unwrap();
+    let mut n1 = ORDER_LE;
+    n1[0] -= 1;
+    assert_eq!(curve.multiply(&n1, &q).unwrap(), q.negate());
+}
+
+#[test]
+fn multiplying_by_two_is_doubling() {
+    let curve = Curve257::new().unwrap();
+    let d = curve.generate_private_key().unwrap();
+    let q = curve.public_key(&d).unwrap();
+    let mut two = [0u8; 32];
+    two[0] = 2;
+    let dbl = curve.multiply(&two, &q).unwrap();
+    assert_ne!(dbl, q);
+    // 2Q + (n − 2)Q = nQ = O
+    let mut n2 = ORDER_LE;
+    n2[0] -= 2;
+    let rest = curve.multiply(&n2, &q).unwrap();
+    assert_eq!(rest, dbl.negate());
+}
+
+#[test]
+fn valid_point_passes_validation() {
+    let curve = Curve257::new().unwrap();
+    let d = curve.generate_private_key().unwrap();
+    let q = curve.public_key(&d).unwrap();
+    let c = curve.compress(&q).unwrap();
+    assert_eq!(point::validate(&curve, &c).unwrap(), q);
+}
+
+#[test]
+fn validation_rejects_bits_above_the_field() {
+    let curve = Curve257::new().unwrap();
+    let d = curve.generate_private_key().unwrap();
+    let mut c = curve.compress(&curve.public_key(&d).unwrap()).unwrap();
+    c[32] |= 0x02;
+    assert_eq!(
+        point::validate(&curve, &c),
+        Err(Error::InvalidPoint(PointRejection::NotInField))
+    );
+}
+
+#[test]
+fn validation_rejects_the_zero_encoding() {
+    let curve = Curve257::new().unwrap();
+    assert_eq!(
+        point::validate(&curve, &[0u8; 33]),
+        Err(Error::InvalidPoint(PointRejection::Infinity))
+    );
+}
+
+#[test]
+fn validation_rejects_off_curve_and_small_order_input() {
+    // Encodings with the top byte 0 or 1 pass the field check, so they reach decompression and,
+    // when they decompress, the order check. About half of random inputs decompress, and such a
+    // point lies in the prime-order subgroup with probability near 1/2 on this curve.
+    let curve = Curve257::new().unwrap();
+    let (mut ok, mut off_curve, mut small) = (0, 0, 0);
+    for i in 0..64u32 {
+        let c: [u8; 33] = core::array::from_fn(|k| {
+            let b = (k as u32 * 131 + i * 7919) % 251;
+            if k == 32 {
+                (b & 1) as u8
+            } else {
+                b as u8
+            }
+        });
+        match point::validate(&curve, &c) {
+            Ok(p) => {
+                ok += 1;
+                curve.check_public_key(&p).unwrap();
+            }
+            Err(Error::InvalidPoint(PointRejection::NotOnCurve)) => off_curve += 1,
+            Err(Error::InvalidPoint(PointRejection::SmallSubgroup)) => {
+                small += 1;
+                // The library rejects the point too, so it would never reach ECDH or verification.
+                let p = curve.decompress(&c).unwrap();
+                assert_eq!(
+                    curve.check_public_key(&p),
+                    Err(uapkic::Error::InvalidPublicKey)
+                );
+            }
+            Err(e) => panic!("unexpected error {e}"),
+        }
+    }
+    assert!(
+        ok > 0 && off_curve > 0 && small > 0,
+        "ok={ok} off_curve={off_curve} small={small}"
+    );
+}
+
+// ---- Software backend ----
+
+fn backend() -> SoftBackend {
+    SoftBackend::new(Box::new(MemoryStore::new())).unwrap()
+}
+
+#[test]
+fn generated_key_is_stored_under_the_ski_of_its_point() {
+    let mut b = backend();
+    let (id, point) = b.generate(KeyUsage::Sign).unwrap();
+    let mut input = vec![0x04, 0x21];
+    input.extend_from_slice(&point);
+    assert_eq!(id, hash::kupyna256(&input).unwrap());
+    assert_eq!(key_id(&point).unwrap(), id);
+    assert_eq!(b.public_point(&id).unwrap(), Some(point));
+    assert_eq!(b.public_point(&[0u8; 32]).unwrap(), None);
+
+    b.delete(&id).unwrap();
+    assert_eq!(b.public_point(&id).unwrap(), None);
+    assert_eq!(b.sign(&id, &[1u8; 32]), Err(Error::UnknownKey));
+    b.delete(&id).unwrap();
+}
+
+#[test]
+fn signature_from_backend_verifies_with_its_public_point() {
+    let mut b = backend();
+    let (id, point) = b.generate(KeyUsage::Sign).unwrap();
+    let digest = hash::kupyna256(b"hello").unwrap();
+    let sig = b.sign(&id, &digest).unwrap();
+    let mut curve = Curve257::new().unwrap();
+    let q = point::validate(&curve, &point).unwrap();
+    curve.verify(&q, &digest, &sig).unwrap();
+}
+
+#[test]
+fn cek_wrapped_for_several_recipients_unwraps_at_each() {
+    // Sender A, recipients B and C, plus A itself: the key path of 5.7 and 5.8.
+    let mut a = backend();
+    let mut b = backend();
+    let mut c = backend();
+    let (a_id, a_pub) = a.generate(KeyUsage::Derive).unwrap();
+    let (b_id, b_pub) = b.generate(KeyUsage::Derive).unwrap();
+    let (c_id, c_pub) = c.generate(KeyUsage::Derive).unwrap();
+    let si = b"shared-info-der";
+    let cek: [u8; 32] = random::combined_array(&mut a).unwrap();
+
+    let (originator, wrapped) = a.wrap_cek(&[b_pub, c_pub, a_pub], si, &cek).unwrap();
+    assert_eq!(wrapped.len(), 3);
+    assert_ne!(originator, a_pub);
+    assert_ne!(wrapped[0], wrapped[1]);
+
+    assert_eq!(
+        b.unwrap_cek(&b_id, &originator, si, &wrapped[0]).unwrap(),
+        cek
+    );
+    assert_eq!(
+        c.unwrap_cek(&c_id, &originator, si, &wrapped[1]).unwrap(),
+        cek
+    );
+    assert_eq!(
+        a.unwrap_cek(&a_id, &originator, si, &wrapped[2]).unwrap(),
+        cek
+    );
+
+    // Wrong recipient, wrong SharedInfo, wrong key: the CMAC check fails.
+    assert!(b.unwrap_cek(&b_id, &originator, si, &wrapped[1]).is_err());
+    assert!(b
+        .unwrap_cek(&b_id, &originator, b"different", &wrapped[0])
+        .is_err());
+    assert_eq!(
+        b.unwrap_cek(&c_id, &originator, si, &wrapped[0]),
+        Err(Error::UnknownKey)
+    );
+
+    // A fresh ephemeral key for every message.
+    let (originator2, _) = a.wrap_cek(&[b_pub], si, &cek).unwrap();
+    assert_ne!(originator2, originator);
+}
+
+/// A store two backends can share, as an app would share its keychain between sessions.
+#[derive(Clone, Default)]
+struct SharedStore(Rc<RefCell<MemoryStore>>);
+
+impl SecretStore for SharedStore {
+    fn load(&self, id: &[u8]) -> crypto::Result<Option<Zeroizing<Vec<u8>>>> {
+        self.0.borrow().load(id)
+    }
+    fn save(&mut self, id: &[u8], secret: &[u8]) -> crypto::Result<()> {
+        self.0.borrow_mut().save(id, secret)
+    }
+    fn delete(&mut self, id: &[u8]) -> crypto::Result<()> {
+        self.0.borrow_mut().delete(id)
+    }
+}
+
+#[test]
+fn generated_key_is_used_from_the_store_by_a_later_session() {
+    let store = SharedStore::default();
+    let mut b = SoftBackend::new(Box::new(store.clone())).unwrap();
+    let (id, point) = b.generate(KeyUsage::Sign).unwrap();
+    assert_eq!(store.0.borrow().len(), 1);
+
+    let mut c = SoftBackend::new(Box::new(store.clone())).unwrap();
+    assert_eq!(c.public_point(&id).unwrap(), Some(point));
+    let digest = hash::kupyna256(b"later").unwrap();
+    let sig = c.sign(&id, &digest).unwrap();
+    let mut curve = Curve257::new().unwrap();
+    curve
+        .verify(&curve.decompress(&point).unwrap(), &digest, &sig)
+        .unwrap();
+
+    store.0.borrow_mut().delete(&id).unwrap();
+    assert_eq!(c.sign(&id, &digest), Err(Error::UnknownKey));
+}
+
+#[test]
+fn combined_randomness_has_the_requested_length_and_varies() {
+    let mut b = backend();
+    let x = random::combined(&mut b, 40).unwrap();
+    let y = random::combined(&mut b, 40).unwrap();
+    assert_eq!(x.len(), 40);
+    assert_ne!(x, y);
+}
