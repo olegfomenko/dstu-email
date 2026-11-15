@@ -12,7 +12,7 @@ DIAMOND 2000 tokens. This repository holds the protocol specification, the serve
 | 1a   | `uapkic-sys`, `uapkic`: DSTU primitives bound from the UAPKI C library (Kupyna, KMAC, Kalyna CFB and CMAC, `Dstu7624Wrap`, DSTU 4145, ECDH, DRBG) | Done        |
 | 1b   | `crypto`: KDF (5.9), public point validation (5.11), key backend trait with the software backend for local mode, randomness combiner (5.7)        | Done        |
 | 1c   | `protocol`: DER structures                                                                                                                        | Done        |
-| 1d   | `api`: the `MailApi` request, response and error types of `docs/server-api.md`                                                                    | Not started |
+| 1d   | `api`: the `MailApi` request, response and error types                                                                                            | Done        |
 | 2    | Rust server with tests, one test per failure line of `docs/server-api.md`                                                                         | Not started |
 | 3    | Kotlin CA client, macOS, local mode                                                                                                               | Not started |
 | 4    | Kotlin user client, macOS, local mode                                                                                                             | Not started |
@@ -28,6 +28,7 @@ DIAMOND 2000 tokens. This repository holds the protocol specification, the serve
 | `crates/uapkic`      | Safe Rust wrapper: Kupyna-256 and KMAC, Kalyna-256/256 CFB and CMAC, `Dstu7624Wrap` (Order No. 687), DSTU 4145 on the m = 257 curve, cofactor ECDH, DRBG                                                    |
 | `crates/crypto`      | Shared crypto layer: KDF (5.9), public point validation (5.11), the key backend trait with its software implementation for local mode over a secret-store trait the app provides, randomness combiner (5.7) |
 | `crates/protocol`    | Protocol structures over RustCrypto `der`, `spki` and `x509-cert`                                                                                                                                           |
+| `crates/api`         | The `MailApi` module: request, response and error types with their field rules                                                                                                                              |
 | `third_party/uapki`  | UAPKI source, git submodule, pinned                                                                                                                                                                         |
 | `third_party/sisp11` | Vendor PKCS #11 headers and `libsisp11` v1.12 for the DIAMOND token, binary, see its README                                                                                                                 |
 

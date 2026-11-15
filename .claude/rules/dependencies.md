@@ -5,8 +5,9 @@
   operator's approval.
 - New crates need the operator's approval. Acceptable sources are projects with a track record and more than one
   maintainer, such as RustCrypto, rustls, cryptoki and uniffi. Single-author cryptographic crates are not used.
-  Approved utility crates: `thiserror`, `zeroize`. Approved ASN.1 crates (RustCrypto): `der`, `spki`, `x509-cert`,
-  `const-oid`; `cms` as a dev-dependency only, to cross-check encodings. The certificate and CMS containers are
+  Approved utility crates: `thiserror`, `zeroize`, `base64ct` (RustCrypto, the bearer token). Approved ASN.1 crates
+  (RustCrypto): `der`, `spki`, `x509-cert`, `const-oid`; `cms` as a dev-dependency only, to cross-check encodings.
+  Base32 of the UserID text form is written in `crates/protocol` (no RustCrypto crate offers it). The certificate and CMS containers are
   declared in `crates/protocol`, restricted to the profile; names, extensions, attributes, CRLs and times are
   x509-cert's.
 - `third_party/uapki` is a pinned git submodule. Never edit files inside it and never move the pin without approval.

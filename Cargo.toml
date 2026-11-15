@@ -5,6 +5,7 @@ members = [
     "crates/uapkic",
     "crates/crypto",
     "crates/protocol",
+    "crates/api",
 ]
 
 [workspace.package]

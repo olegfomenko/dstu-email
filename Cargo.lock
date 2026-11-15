@@ -12,6 +12,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "api"
+version = "0.1.0"
+dependencies = [
+ "base64ct",
+ "crypto",
+ "der",
+ "hex",
+ "protocol",
+ "thiserror",
+ "uapkic",
+ "x509-cert",
+]
+
+[[package]]
 name = "base64ct"
 version = "1.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
