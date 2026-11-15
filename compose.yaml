@@ -1,0 +1,36 @@
+# Development stack: Postgres and the mail server. `make env` fills ./env (TLS certificate,
+# configuration) through the server image; CA_root goes there as ca_root.der; `make up` starts both
+# services.
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_PASSWORD: mail
+      POSTGRES_DB: mail
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d mail"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  server:
+    build:
+      context: .
+      dockerfile: crates/server/Dockerfile
+    image: ua-messenger/mail-server
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      SERVER_ID: ${SERVER_ID:-localhost}
+      STORE_URL: postgres://postgres:mail@db/mail
+    volumes:
+      - ./env:/env
+    ports:
+      - "${LISTEN:-127.0.0.1:8443}:8443"
+
+volumes:
+  pgdata:

@@ -1,0 +1,107 @@
+//! Implements transport rules. On the way in: a strict DER body of a bounded size (rules 4
+//! and 9), the session token (rule 5), and the channel binding of the TLS connection (5.5). On the
+//! way out: the headers every response carries (rule 2) and the `200` bodies.
+
+use axum::extract::{FromRequest, FromRequestParts, Request};
+use axum::response::{IntoResponse, Response};
+use bytes::Bytes;
+use der::{Decode, Encode};
+use http::request::Parts;
+use http::{header, StatusCode};
+
+use protocol::auth::SessionToken;
+use protocol::keys::UserId;
+
+use crate::app::SharedState;
+use crate::error::{Fail, Result};
+
+/// Reads a body of at most `max` bytes with the given media type; anything else is `400 rejected`.
+pub async fn read_body(req: Request, media_type: &str, max: usize) -> Result<Bytes> {
+    let ct = req
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .ok_or_else(Fail::rejected)?;
+    if ct != media_type {
+        return Err(Fail::rejected());
+    }
+    axum::body::to_bytes(req.into_body(), max)
+        .await
+        .map_err(|_| Fail::rejected())
+}
+
+/// One DER value of `T`, at most `MAX` bytes, no trailing bytes. `raw` keeps the bytes as received.
+pub struct Der<T, const MAX: usize = { api::limits::MAX_DER_BODY }> {
+    pub value: T,
+    pub raw: Bytes,
+}
+
+impl<T, const MAX: usize> FromRequest<SharedState> for Der<T, MAX>
+where
+    T: for<'a> Decode<'a, Error = der::Error> + Send,
+{
+    type Rejection = Fail;
+
+    async fn from_request(req: Request, _state: &SharedState) -> Result<Self> {
+        let raw = read_body(req, api::DER_MEDIA_TYPE, MAX).await?;
+        let value = T::from_der(&raw).map_err(|_| Fail::rejected())?;
+        Ok(Der { value, raw })
+    }
+}
+
+/// The authenticated user of a request with a session token (rule 5): `mac`, `context` and
+/// `expiresAt` through `SessionToken::verify`, then `Cert_sig` still listed in the directory.
+pub struct Session(pub UserId);
+
+impl FromRequestParts<SharedState> for Session {
+    type Rejection = Fail;
+
+    async fn from_request_parts(parts: &mut Parts, state: &SharedState) -> Result<Self> {
+        let value = parts
+            .headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .ok_or_else(Fail::session_invalid)?;
+        let token: SessionToken = api::bearer::parse_header_value(value)?;
+        let user = token
+            .verify(&state.k_session, state.now())
+            .map_err(|_| Fail::session_invalid())?;
+        if !crate::store::is_listed(state.store.get_pool(), &user).await? {
+            return Err(Fail::sender_revoked());
+        }
+        Ok(Session(user))
+    }
+}
+
+/// The TLS exporter value of the connection a request arrived on (RFC 9266), set per connection by
+/// [`crate::tls`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChannelBinding(pub [u8; 32]);
+
+/// The headers every response carries (transport rule 2).
+pub fn with_headers(mut response: Response, content_type: &'static str) -> Response {
+    let h = response.headers_mut();
+    h.insert(
+        header::CONTENT_TYPE,
+        header::HeaderValue::from_static(content_type),
+    );
+    h.insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("no-store"),
+    );
+    response
+}
+
+/// A 200 with a DER body.
+pub fn der_ok<T: Encode>(value: &T) -> Result<Response> {
+    let body = value.to_der()?;
+    Ok(with_headers(
+        (StatusCode::OK, body).into_response(),
+        api::DER_MEDIA_TYPE,
+    ))
+}
+
+/// A 200 with bytes already encoded, DER or blob.
+pub fn bytes_ok(body: Vec<u8>, content_type: &'static str) -> Response {
+    with_headers((StatusCode::OK, body).into_response(), content_type)
+}

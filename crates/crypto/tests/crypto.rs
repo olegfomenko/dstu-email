@@ -245,3 +245,90 @@ fn combined_randomness_has_the_requested_length_and_varies() {
     assert_eq!(x.len(), 40);
     assert_ne!(x, y);
 }
+
+// ---- FileStore ----
+
+fn temp_store_path(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("crypto-filestore-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir.join(name)
+}
+
+#[test]
+fn file_store_persists_keys_across_reopen_and_refuses_the_wrong_key() {
+    use crypto::soft::{FileStore, SecretStore};
+    let path = temp_store_path("keys.bin");
+    let _ = std::fs::remove_file(&path);
+    let key = [0x42u8; 32];
+
+    let mut b = SoftBackend::new(Box::new(FileStore::open(&path, &key).unwrap())).unwrap();
+    let (id, point) = b.generate(KeyUsage::Sign).unwrap();
+    let digest = hash::kupyna256(b"persisted").unwrap();
+    let sig = b.sign(&id, &digest).unwrap();
+    drop(b);
+    assert!(path.exists());
+
+    // a later session over the same file signs with the same key
+    let reopened = FileStore::open(&path, &key).unwrap();
+    assert_eq!(reopened.len(), 1);
+    let mut c = SoftBackend::new(Box::new(reopened)).unwrap();
+    assert_eq!(c.public_point(&id).unwrap(), Some(point));
+    let mut curve = Curve257::new().unwrap();
+    curve
+        .verify(&curve.decompress(&point).unwrap(), &digest, &sig)
+        .unwrap();
+    curve
+        .verify(
+            &curve.decompress(&point).unwrap(),
+            &digest,
+            &c.sign(&id, &digest).unwrap(),
+        )
+        .unwrap();
+
+    // the wrong wrapping key is refused before anything is decrypted
+    assert!(matches!(
+        FileStore::open(&path, &[0x43u8; 32]),
+        Err(Error::Storage(_))
+    ));
+
+    // a flipped byte anywhere in the file is refused
+    let bytes = std::fs::read(&path).unwrap();
+    for pos in [8, bytes.len() / 2, bytes.len() - 1] {
+        let mut bad = bytes.clone();
+        bad[pos] ^= 1;
+        std::fs::write(&path, &bad).unwrap();
+        assert!(matches!(
+            FileStore::open(&path, &key),
+            Err(Error::Storage(_))
+        ));
+    }
+    std::fs::write(&path, &bytes).unwrap();
+
+    // delete persists and an empty store still opens
+    let mut s = FileStore::open(&path, &key).unwrap();
+    s.delete(&id).unwrap();
+    assert!(FileStore::open(&path, &key).unwrap().is_empty());
+    // the plaintext scalar never appears in the file
+    let mut d = SoftBackend::new(Box::new(FileStore::open(&path, &key).unwrap())).unwrap();
+    let (id2, _) = d.generate(KeyUsage::Derive).unwrap();
+    let file = std::fs::read(&path).unwrap();
+    let store = FileStore::open(&path, &key).unwrap();
+    let secret = store.load(&id2).unwrap().unwrap();
+    assert!(!file.windows(secret.len()).any(|w| w == secret.as_slice()));
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn file_store_opens_empty_when_the_file_is_missing_and_rejects_foreign_files() {
+    use crypto::soft::FileStore;
+    let path = temp_store_path("missing.bin");
+    let _ = std::fs::remove_file(&path);
+    assert!(FileStore::open(&path, &[1u8; 32]).unwrap().is_empty());
+    assert!(!path.exists());
+    std::fs::write(&path, b"not a store").unwrap();
+    assert!(matches!(
+        FileStore::open(&path, &[1u8; 32]),
+        Err(Error::Storage(_))
+    ));
+    let _ = std::fs::remove_file(&path);
+}

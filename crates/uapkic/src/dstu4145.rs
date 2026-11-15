@@ -54,6 +54,11 @@ pub struct Curve257 {
     ctx: *mut sys::EcCtx,
 }
 
+// SAFETY: the context is owned by this value alone, is never shared with the library after a call
+// returns, and the library keeps no thread-local state for it (the DRBG, which has global state, is
+// a separate context behind its own lock). Moving the owner to another thread is therefore sound.
+unsafe impl Send for Curve257 {}
+
 impl Curve257 {
     pub fn new() -> Result<Curve257> {
         // SAFETY: allocation of the standard parameter set; checked for null.

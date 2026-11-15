@@ -1,0 +1,151 @@
+//! *Submit message*, *Upload blob*, *List new messages*, *Fetch message*, *Fetch blob* (5.6, 5.7).
+
+use api::types::{
+    check_submit_message, FetchBlobRequest, FetchMessageRequest, ListMessagesRequest,
+    ListMessagesResponse, MailboxEntry, SubmitMessageResponse, UploadBlobResponse,
+};
+use api::{limits, ApiError, Endpoint};
+use axum::extract::{Path, Request, State};
+use axum::response::Response;
+use protocol::outer::OuterEnvelope;
+use uapkic::hash;
+
+use crate::app::SharedState;
+use crate::error::{Fail, Result};
+use crate::http::{bytes_ok, der_ok, read_body, Der, Session};
+use crate::store::{self, NewMessage, T_DUP};
+
+/// `POST /v1/messages`. Failures in order: `400 rejected`, `409 duplicate`, `403 notRecipient`,
+/// `404 recipientUnknown`. A resend of the same body by the same submitter within `T_dup` is
+/// answered like the first submission.
+pub async fn submit(
+    State(state): State<SharedState>,
+    Session(caller): Session,
+    req: Der<OuterEnvelope, { limits::MAX_SUBMIT_MESSAGE_BODY }>,
+) -> Result<Response> {
+    let checked = check_submit_message(&req.value)?;
+    let now = state.now();
+    let message = NewMessage {
+        id: checked.message_id,
+        submitter: caller,
+        body_hash: hash::kupyna256(&req.raw).map_err(|_| Fail::unknown_status())?,
+        body: req.raw.to_vec(),
+        recipients: checked.recipients,
+        blob_ids: checked.blob_ids,
+        submitted_at: now,
+    };
+    let mut tx = state.store.begin_tx().await?;
+    if !store::insert_message(&mut *tx, &message).await? {
+        let taken = store::get_message(&mut *tx, &message.id)
+            .await?
+            .ok_or_else(Fail::unknown_status)?;
+        if taken.submitted_at + T_DUP <= now {
+            // kept past T_dup only because the sweep has not run yet: the id is free
+            store::delete_message(&mut *tx, &message.id).await?;
+            if !store::insert_message(&mut *tx, &message).await? {
+                return Err(Fail::unknown_status());
+            }
+        } else if taken.submitter == caller && taken.body_hash == message.body_hash {
+            return der_ok(&SubmitMessageResponse::new(
+                &message.id,
+                taken.submitted_at,
+            )?);
+        } else {
+            // a duplicate from another submitter is a security event for the operator's log
+            return Err(Fail::duplicate());
+        }
+    }
+    if !message.recipients.contains(&caller) {
+        return Err(Fail::not_recipient());
+    }
+    let mut unknown = Vec::new();
+    for r in &message.recipients {
+        if !store::is_listed(&mut *tx, r).await? {
+            unknown.push(*r);
+        }
+    }
+    if !unknown.is_empty() {
+        return Err(Fail(ApiError::recipient_unknown(&unknown)?));
+    }
+    store::insert_recipients(&mut *tx, &message.id, &message.recipients).await?;
+    store::insert_blobs(&mut *tx, &message.id, &message.blob_ids).await?;
+    tx.commit().await?;
+    der_ok(&SubmitMessageResponse::new(&message.id, now)?)
+}
+
+/// `PUT /v1/blobs/{blobId}`. Failures in order: `400 rejected`, `404 blobUnknown`,
+/// `409 duplicate`. A second upload of the same bytes is answered like the first.
+pub async fn upload_blob(
+    State(state): State<SharedState>,
+    Session(caller): Session,
+    Path(blob_id): Path<String>,
+    req: Request,
+) -> Result<Response> {
+    let blob_id = Endpoint::parse_upload_blob_path(&format!("/v1/blobs/{blob_id}"))
+        .ok_or_else(Fail::rejected)?;
+    let bytes = read_body(req, api::BLOB_MEDIA_TYPE, limits::MAX_BLOB).await?;
+    let now = state.now();
+    let mut tx = state.store.begin_tx().await?;
+    match store::get_blob_for_upload(&mut *tx, &blob_id, &caller, now).await? {
+        None => return Err(Fail(ApiError::blob_unknown(&blob_id)?)),
+        Some(Some(existing)) if existing != bytes => return Err(Fail::duplicate()),
+        Some(Some(_)) => {}
+        Some(None) => store::set_blob_data(&mut *tx, &blob_id, &bytes).await?,
+    }
+    tx.commit().await?;
+    der_ok(&UploadBlobResponse::new(&blob_id, bytes.len() as u64)?)
+}
+
+/// `POST /v1/messages/list`. No failures beyond the transport rules.
+pub async fn list(
+    State(state): State<SharedState>,
+    Session(caller): Session,
+    req: Der<ListMessagesRequest>,
+) -> Result<Response> {
+    let (items, more) = store::get_mailbox(
+        state.store.get_pool(),
+        &caller,
+        req.value.cursor,
+        limits::MAX_LIST_ENTRIES,
+        state.now(),
+    )
+    .await?;
+    let cursor = items.last().map(|i| i.cursor).unwrap_or(req.value.cursor);
+    let messages = items
+        .iter()
+        .map(|i| MailboxEntry::new(&i.message_id, i.submitted_at))
+        .collect::<api::Result<Vec<_>>>()?;
+    der_ok(&ListMessagesResponse {
+        messages,
+        cursor,
+        more,
+    })
+}
+
+/// `POST /v1/messages/fetch`. Failure: `404 notFound` for a message that does not exist, is not
+/// visible, has expired, or does not list the caller; all alike.
+pub async fn fetch_message(
+    State(state): State<SharedState>,
+    Session(caller): Session,
+    req: Der<FetchMessageRequest>,
+) -> Result<Response> {
+    let id = req.value.message_id()?;
+    let body = store::get_message_body(state.store.get_pool(), &id, &caller, state.now())
+        .await?
+        .ok_or_else(Fail::not_found)?;
+    Ok(bytes_ok(body, api::DER_MEDIA_TYPE))
+}
+
+/// `POST /v1/blobs/fetch`. Failure: `404 notFound` unless the blob is uploaded and declared by a
+/// visible, unexpired message that lists the caller.
+pub async fn fetch_blob(
+    State(state): State<SharedState>,
+    Session(caller): Session,
+    req: Der<FetchBlobRequest>,
+) -> Result<Response> {
+    let blob_id = req.value.blob_id()?;
+    let blob = store::get_blob(state.store.get_pool(), &blob_id, &caller, state.now())
+        .await?
+        .ok_or_else(Fail::not_found)?;
+    Ok(bytes_ok(blob, api::BLOB_MEDIA_TYPE))
+}

@@ -1,0 +1,16 @@
+# Configuration of mail-server. Copy to mail-server.toml and edit; every field can also be set through
+# MAIL__<SECTION>__<FIELD>, for example MAIL__STORE__URL for the database password.
+
+listen = "127.0.0.1:8443"
+server_id = "mail.example"      # serverId of the challenge: the server's DNS name
+t_session_secs = 3600           # session token lifetime
+
+[tls]
+cert_pem = "tls-cert.pem"       # the server's ECDSA P-384 certificate chain, pinned in the clients
+key_pem = "tls-key.pem"
+
+[ca]
+root_der = "ca_root.der"        # CA_root, DER
+
+[store]
+url = "postgres://mail:password@127.0.0.1/mail"   # or MAIL__STORE__URL
