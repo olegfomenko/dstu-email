@@ -1477,7 +1477,7 @@ EncapsulatedContentInfo ::= SEQUENCE {
 
 | Field                           | Value                                  |
 |---------------------------------|----------------------------------------|
-| `encapContentInfo.eContentType` | `id-mail-payload`                      |
+| `encapContentInfo.eContentType` | `id-data`                              |
 | `encapContentInfo.eContent`     | `DER(Payload)` ([5.6.4](#564-payload)) |
 
 #### SignerInfo
@@ -1523,7 +1523,7 @@ It MUST contain the following 3 items (DER-sorted on encoding):
 | # | Field        | Value                                                                                                                                                                                                 |
 |---|--------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | 0 | `attrType`   | 1.2.840.113549.1.9.3 (id-contentType)                                                                                                                                                                 |
-| 0 | `attrValues` | id-mail-payload                                                                                                                                                                                       |
+| 0 | `attrValues` | id-data                                                                                                                                                                                               |
 | 1 | `attrType`   | 1.2.840.113549.1.9.5 (id-signingTime)                                                                                                                                                                 |
 | 1 | `attrValues` | UTCTime if 1950–2049, else GeneralizedTime                                                                                                                                                            |
 | 2 | `attrType`   | 1.2.840.113549.1.9.4 (id-messageDigest)                                                                                                                                                               |
@@ -1889,7 +1889,7 @@ REJECTED ([5.8.1](#581-verification-order)), the recipient is not sent to, or th
 | `id-contentType`                                | 1.2.840.113549.1.9.3          |
 | `id-messageDigest`                              | 1.2.840.113549.1.9.4          |
 | `id-signingTime`                                | 1.2.840.113549.1.9.5          |
-| `id-mail-payload`                               | TBD                           |
+| `id-data`                                       | 1.2.840.113549.1.7.1          |
 | `id-ce-subjectKeyIdentifier`                    | 2.5.29.14                     |
 | `id-ce-keyUsage`                                | 2.5.29.15                     |
 | `id-ce-basicConstraints`                        | 2.5.29.19                     |

@@ -1,0 +1,21 @@
+[package]
+name = "protocol"
+version = "0.1.0"
+edition = "2021"
+description = "DER structures and client-side logic of the protocol: certificates, CMS, payload, authentication"
+
+[dependencies]
+uapkic = { path = "../uapkic" }
+crypto = { path = "../crypto" }
+der = { version = "0.8", features = ["alloc", "derive", "oid", "std"] }
+spki = { version = "0.8", features = ["alloc"] }
+x509-cert = { version = "0.3", default-features = false, features = ["hazmat"] }
+const-oid = { version = "0.10", features = ["db"] }
+thiserror = "2"
+zeroize = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+hex = "0.4"
+# Cross-check only: RustCrypto's CMS declarations decode and re-encode our SignedData and
+# EnvelopedData bytes identically (tests/protocol.rs). Not a runtime dependency.
+cms = { version = "0.3.0-rc.2", default-features = false }
