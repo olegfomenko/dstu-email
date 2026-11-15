@@ -12,6 +12,11 @@ use crate::error::{Error, Result};
 /// Seconds since the Unix epoch, the clock the protocol works in.
 pub type UnixSeconds = u64;
 
+/// Message TTL, 24 h (5.12.1).
+pub const TTL_SECS: u64 = 24 * 3600;
+/// Clock skew tolerance, 5 min (5.12.1).
+pub const SKEW_SECS: u64 = 5 * 60;
+
 /// Current time in whole seconds.
 pub fn now() -> UnixSeconds {
     SystemTime::now()

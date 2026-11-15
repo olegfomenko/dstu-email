@@ -12,7 +12,9 @@
 //! - [`auth`]: `AuthTBS`, `SessionToken` (5.5) and `EncKeyBinding` (5.3.2);
 //! - [`kdf`]: `SharedInfo` (5.9);
 //! - [`signed`], [`envelope`]: `SignedData::build`/`verify` and `EnvelopedData::seal`/`open` over a
-//!   backend.
+//!   backend;
+//! - [`registration`], [`auth`], [`send`], [`receive`]: the client flows of 5.3, 5.5, 5.7 and 5.8 over
+//!   the structures above, with the verification order of 5.8.1.
 //!
 //! The DER toolkit is RustCrypto's (`der`, `spki`, `x509-cert` for names, extensions, CRLs and
 //! attributes). The certificate and CMS containers are declared here, restricted to the profile, so
@@ -36,6 +38,9 @@ pub mod keys;
 pub mod oid;
 pub mod outer;
 pub mod payload;
+pub mod receive;
+pub mod registration;
+pub mod send;
 pub mod sig;
 pub mod signed;
 pub mod time;

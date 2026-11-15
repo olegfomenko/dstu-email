@@ -6,8 +6,15 @@ use der::{Encode, Sequence};
 use spki::SubjectPublicKeyInfoOwned as SubjectPublicKeyInfo;
 use uapkic::hash;
 
+use crypto::backend::KeyBackend;
+use crypto::KeyId;
+use uapkic::dstu4145::{Curve257, Signature};
+
+use crate::cert::Certificate;
 use crate::error::{require, Result};
 use crate::keys::{self, UserId};
+use crate::sig;
+use crate::time::UnixSeconds;
 
 pub const AUTH_CONTEXT: &str = "MAIL-AUTH-v1";
 pub const SESSION_CONTEXT: &str = "MAIL-SESSION-v1";
@@ -127,5 +134,67 @@ impl EncKeyBinding {
             enc_key,
             created_at,
         })
+    }
+}
+
+/// The server's challenge (5.5): what `GetChallengeResponse` carries.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Challenge {
+    pub server_id: String,
+    pub nonce: [u8; 32],
+    pub issued_at: UnixSeconds,
+}
+
+impl Challenge {
+    fn tbs(&self, user_id: &UserId, channel_binding: &[u8; 32]) -> Result<Vec<u8>> {
+        Ok(AuthTbs::new(
+            &self.server_id,
+            &self.nonce,
+            crate::time::generalized(self.issued_at)?,
+            user_id,
+            channel_binding,
+        )?
+        .to_der()?)
+    }
+
+    /// The client's answer: `Sign(H(DER(AuthTBS)))` with `SK_sig`, `channelBinding` being the TLS
+    /// exporter value of the connection the challenge arrived on.
+    pub fn respond(
+        &self,
+        backend: &mut dyn KeyBackend,
+        sig_key: &KeyId,
+        user_id: &UserId,
+        channel_binding: &[u8; 32],
+    ) -> Result<Signature> {
+        sig::sign(backend, sig_key, &self.tbs(user_id, channel_binding)?)
+    }
+
+    /// The server's checks 1 and 3 of 5.5: `now − issuedAt ≤ 60 s`, and the signature over
+    /// `AuthTBS` rebuilt from the server's own values with the public point of `cert_sig`, which the
+    /// server has already validated against `CA_root` and the directory (check 2). That the nonce was
+    /// issued and is unused is the server's own bookkeeping.
+    pub fn verify_response(
+        &self,
+        curve: &mut Curve257,
+        now: UnixSeconds,
+        user_id: &UserId,
+        cert_sig: &Certificate,
+        channel_binding: &[u8; 32],
+        signature: &Signature,
+    ) -> Result<()> {
+        require(
+            now >= self.issued_at && now - self.issued_at <= CHALLENGE_VALIDITY_SECS,
+            "challenge expired",
+        )?;
+        require(
+            keys::user_id(&cert_sig.tbs_certificate.subject_public_key_info)? == *user_id,
+            "Cert_sig is not the user's",
+        )?;
+        sig::verify(
+            curve,
+            &cert_sig.point()?,
+            &self.tbs(user_id, channel_binding)?,
+            signature,
+        )
     }
 }
