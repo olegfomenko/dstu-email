@@ -25,22 +25,18 @@
         - [5.2.1 Session](#521-session)
         - [5.2.2 Initialize new token `InitToken`](#522-initialize-new-token-inittoken)
         - [5.2.3 Generate new key pair `GenerateKeyPair(usage)`](#523-generate-new-key-pair-generatekeypairusage)
-        - [5.2.4 Generate new ephemeral key `GenerateEphemeral`](#524-generate-new-ephemeral-key-generateephemeral)
-        - [5.2.5 Search for the key `FindKey(keyClass, id)`](#525-search-for-the-key-findkeykeyclass-id)
-        - [5.2.6 Get public key by object
-          `PublicPoint(hPublicKey)`](#526-get-public-key-by-object-publicpointhpublickey)
-        - [5.2.7 Destroy key (object) `Destroy(hObject)`](#527-destroy-key-object-destroyhobject)
-        - [5.2.8 Sign message `Sign(hash)`](#528-sign-message-signhash)
-        - [5.2.9 Derive key encryption key
-          `DeriveKEK(hPrivate, point, sharedInfo, role)`](#529-derive-key-encryption-key-derivekekhprivate-point-sharedinfo-role)
-        - [5.2.10 Get random bytes `Random(n)`](#5210-get-random-bytes-randomn)
-        - [5.2.11 Import content encryption key `ImportCEK(cek)`](#5211-import-content-encryption-key-importcekcek)
-        - [5.2.12 Wrap content encryption key `WrapCEK(hKek, hCek)`](#5212-wrap-content-encryption-key-wrapcekhkek-hcek)
-        - [5.2.13 Unwrap content encryption key
-          `UnwrapCEK(hKek, wrapped)`](#5213-unwrap-content-encryption-key-unwrapcekhkek-wrapped)
-        - [5.2.14 Save certificate after it was issued
-          `StoreCertificate(usage, cert)`](#5214-save-certificate-after-it-was-issued-storecertificateusage-cert)
-        - [5.2.15 Read saved certificates `ReadCertificates`](#5215-read-saved-certificates-readcertificates)
+        - [5.2.4 Search for the key `FindKey(keyClass, id)`](#524-search-for-the-key-findkeykeyclass-id)
+        - [5.2.5 Get public key by object
+          `PublicPoint(hPublicKey)`](#525-get-public-key-by-object-publicpointhpublickey)
+        - [5.2.6 Destroy key (object) `Destroy(hObject)`](#526-destroy-key-object-destroyhobject)
+        - [5.2.7 Sign message `Sign(hash)`](#527-sign-message-signhash)
+        - [5.2.8 Derive key encryption key
+          `DeriveKEK(hPrivate, point, sharedInfo)`](#528-derive-key-encryption-key-derivekekhprivate-point-sharedinfo)
+        - [5.2.9 Unwrap content encryption key
+          `UnwrapCEK(hKek, wrapped)`](#529-unwrap-content-encryption-key-unwrapcekhkek-wrapped)
+        - [5.2.10 Save certificate after it was issued
+          `StoreCertificate(usage, cert)`](#5210-save-certificate-after-it-was-issued-storecertificateusage-cert)
+        - [5.2.11 Read saved certificates `ReadCertificates`](#5211-read-saved-certificates-readcertificates)
     - [5.3 Token initialization](#53-token-initialization)
         - [5.3.1 Proof of possession](#531-proof-of-possession)
         - [5.3.2 Initialization](#532-initialization)
@@ -145,9 +141,9 @@ Based on:
 | Entity                | Role                                                                                                                                                                                                                                                                                          | Trust                                                                                                                    |
 |-----------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|--------------------------------------------------------------------------------------------------------------------------|
 | User (and client app) | The person and the app on Windows / Android that drives their token: composes, hashes, encrypts and decrypts with host-held keys, validates certificates, talks to the server ([5.7](#57-sending-protocol), [5.8](#58-receiving-protocol))                                                    | Trusted for their own messages; the app is trusted while in use                                                          |
-| User's token          | DIAMOND 2000 holding `SK_sig` and `SK_enc`; performs signing, DH, KDF and key wrapping ([5.2](#52-token-interface-pkcs-11))                                                                                                                                                                   | Trusted to keep the keys and to run the DSTU algorithms correctly                                                        |
+| User's token          | DIAMOND 2000 holding `SK_sig` and `SK_enc`; performs signing and, when receiving, DH, KDF and key unwrapping ([5.2](#52-token-interface-pkcs-11))                                                                                                                                             | Trusted to keep the keys and to run the DSTU algorithms correctly                                                        |
 | CA (and client app)   | The operator and the app that verifies the person, initializes tokens, enrolls users ([5.3](#53-token-initialization)), issues certificates and CRLs ([5.4](#54-revocation))                                                                                                                  | Trusted for identity binding; the app is trusted during enrollment                                                       |
-| CA's token            | DIAMOND 2000 holding the CA key; signs certificates and CRLs, plays the sender in POP ([5.3.1](#531-proof-of-possession)); used offline ([4.5](#45-ca))                                                                                                                                       | Trusted root                                                                                                             |
+| CA's token            | DIAMOND 2000 holding the CA key; signs certificates and CRLs; used offline ([4.5](#45-ca))                                                                                                                                                                                                    | Trusted root                                                                                                             |
 | Server                | One central service with two functions: **mailbox** (authenticates users ([5.5](#55-authentication)), stores and routes ciphertext, enforces TTL) and **directory** (keeps the set of active certificates; a certificate is valid only while it is listed, [4.6](#46-certificate-management)) | Untrusted for content and for certificate authenticity; trusted for availability, deletion, directory exactness and time |
 
 ## 3.1 Trust assumptions
@@ -162,7 +158,10 @@ Based on:
   and decryption;
 - DER parsing and validation ([5.8](#58-receiving-protocol));
 - Certificate path validation to the pinned `CA_root` ([4.5](#45-ca)) and signature verification;
-- Generating half of the randomness combiner ([5.7](#57-sending-protocol));
+- Generating all message randomness (`messageId`, `blobId`s, keys, IVs, the ephemeral key `e`) from the host DRBG
+  ([5.7](#57-sending-protocol));
+- The sender side of key agreement and key wrap, in software ([5.7](#57-sending-protocol),
+  [5.9](#59-key-derivation), [5.10](#510-key-wrap));
 - Wiping secrets after use;
 - Knowing the server's TLS certificate in advance ([5.5](#55-authentication));
 - Applying the time offset learned from the server ([5.1.1](#511-time)).
@@ -182,8 +181,7 @@ Based on:
 
 - Generating secrets (`SK_sig` and `SK_enc` ) inside the token and never releasing them (
   R3, [5.2.3](#523-generate-new-key-pair-generatekeypairusage));
-- Generating randomness alone for the ephemeral key `e` ([5.2.4](#524-generate-new-ephemeral-key-generateephemeral)) and
-  the DSTU 4145 signature nonce ([5.2.8](#528-sign-message-signhash))
+- Generating randomness alone for the DSTU 4145 signature nonce ([5.2.7](#527-sign-message-signhash))
 - Rejecting invalid EC points and another data;
 - The correctness of its DSTU implementations, backed by the SSSCIP expert conclusion (R10).
 
@@ -228,7 +226,6 @@ Based on:
 **Trusted for**:
 
 - Being the single root of identity
-- Generating the ephemeral key and wrapping the challenge in POP ([5.3.1](#531-proof-of-possession))
 - Same trust assumptions as for user's token ([3.1.2](#312-users-token))
 
 **Not trusted for**:
@@ -250,6 +247,7 @@ Based on:
 - Authenticating every user before accepting a submission, issuing fresh nonces and session tokens, and refusing
   requests without a valid token ([5.5](#55-authentication));
 - Rejecting a second submission of a `messageId` within `T_dup` ([5.7](#57-sending-protocol));
+- Rejecting a submission whose recipient key entries do not match `recipients` ([5.7](#57-sending-protocol));
 - Exposing the TLS endpoint the client knows in advance ([5.5](#55-authentication));
 - Time ([5.1.1](#511-time));
 - Non-disclosure of messages metadata to third-parties and non-recipients.
@@ -446,7 +444,6 @@ static CK_MECHANISM MECH_WRAP   = { CKM_KALYNA_WRAP,           NULL_PTR, 0 };
 
 /*Custom enums for simplicity */
 enum { USAGE_SIG, USAGE_ENC };
-enum { ROLE_WRAP, ROLE_UNWRAP };
 ```
 
 ### 5.2.1 Session
@@ -618,7 +615,7 @@ enforces key separation. The `&MECH_KEYGEN` argument is DSTU 4145 key generation
 persistent objects (`CK_OBJECT_HANDLE`).
 
 Next, we label both keys with the SKI ([4.3](#43-subject-key-identifier-ski)), so that `FindKey`
-([5.2.5](#525-search-for-the-key-findkeykeyclass-id)) can find them later. Expect `CKR_OK` for both calls.
+([5.2.4](#524-search-for-the-key-findkeykeyclass-id)) can find them later. Expect `CKR_OK` for both calls.
 
 **`C_SetAttributeValue`**
 
@@ -631,43 +628,7 @@ rv = C_SetAttributeValue(hSession, hPrivateKey, &idAttribute, 1);
 The `ski` is the 32-byte SKI, computed by the client from `PublicPoint(hPublicKey)` after generation; that is why it
 cannot be part of the generation template. The `&idAttribute`, `1` are one attribute to set.
 
-### 5.2.4 Generate new ephemeral key `GenerateEphemeral`
-
-We generate a fresh key pair `(e, E)` per message. Expect `CKR_OK` and two session object handles.
-
-**`C_GenerateKeyPair`**
-
-```c
-CK_ATTRIBUTE publicTemplate[] = {
-    { CKA_CLASS,     &clsPublic,  sizeof(clsPublic)  },
-    { CKA_KEY_TYPE,  &ktDstu4145, sizeof(ktDstu4145) },
-    { CKA_TOKEN,     &no,         sizeof(no)         },
-    { CKA_EC_PARAMS, EC_PARAMS,   sizeof(EC_PARAMS)  },
-    { CKA_VERIFY,    &no,         sizeof(no)         },
-    { CKA_DERIVE,    &no,         sizeof(no)         },
-};
-CK_ATTRIBUTE privateTemplate[] = {
-    { CKA_CLASS,       &clsPrivate, sizeof(clsPrivate) },
-    { CKA_KEY_TYPE,    &ktDstu4145, sizeof(ktDstu4145) },
-    { CKA_TOKEN,       &no,         sizeof(no)         },
-    { CKA_PRIVATE,     &yes,        sizeof(yes)        },
-    { CKA_SENSITIVE,   &yes,        sizeof(yes)        },
-    { CKA_EXTRACTABLE, &no,         sizeof(no)         },
-    { CKA_SIGN,        &no,         sizeof(no)         },
-    { CKA_DERIVE,      &yes,        sizeof(yes)        },
-};
-CK_OBJECT_HANDLE hEphPublic, hEphPrivate;
-rv = C_GenerateKeyPair(hSession, &MECH_KEYGEN,
-                       publicTemplate, COUNT(publicTemplate),
-                       privateTemplate, COUNT(privateTemplate),
-                       &hEphPublic, &hEphPrivate);
-```
-
-The call differs from `GenerateKeyPair` ([5.2.3](#523-generate-new-key-pair-generatekeypairusage)) only in the
-templates: `CKA_TOKEN = no` makes both keys session objects that disappear with the session, and the private key may
-only derive.
-
-### 5.2.5 Search for the key `FindKey(keyClass, id)`
+### 5.2.4 Search for the key `FindKey(keyClass, id)`
 
 First, we start a search for one persistent key. Expect `CKR_OK`.
 
@@ -708,7 +669,7 @@ Finally, we end the search: PKCS #11 allows only one search per session at a tim
 rv = C_FindObjectsFinal(hSession);
 ```
 
-### 5.2.6 Get public key by object `PublicPoint(hPublicKey)`
+### 5.2.5 Get public key by object `PublicPoint(hPublicKey)`
 
 We read the public point of a key. Expect `CKR_OK`; `pointAttribute.ulValueLen` then holds the length of the point in
 the token's format, which the client converts to the wire format ([4.2](#42-certificate-profile)).
@@ -721,14 +682,14 @@ CK_ATTRIBUTE pointAttribute = { CKA_EC_POINT, point, sizeof(point) };
 rv = C_GetAttributeValue(hSession, hPublicKey, &pointAttribute, 1);
 ```
 
-The `hPublicKey` comes from `GenerateKeyPair` ([5.2.3](#523-generate-new-key-pair-generatekeypairusage)),
-`GenerateEphemeral` ([5.2.4](#524-generate-new-ephemeral-key-generateephemeral)), or `FindKey`
-([5.2.5](#525-search-for-the-key-findkeykeyclass-id)). The `point` buffer of 128 bytes is larger than any DSTU 4145
+The `hPublicKey` comes from `GenerateKeyPair` ([5.2.3](#523-generate-new-key-pair-generatekeypairusage)) or
+`FindKey` ([5.2.4](#524-search-for-the-key-findkeykeyclass-id)). The `point` buffer of 128 bytes is larger than any DSTU
+4145
 point of m = 257 in any encoding, so `CKR_BUFFER_TOO_SMALL` would mean an unexpected format.
 
-### 5.2.7 Destroy key (object) `Destroy(hObject)`
+### 5.2.6 Destroy key (object) `Destroy(hObject)`
 
-We remove a session object (ephemeral key, KEK, CEK) right after use, instead of waiting for the session to close.
+We remove a session object (KEK, CEK) right after use, instead of waiting for the session to close.
 Expect `CKR_OK`.
 
 **`C_DestroyObject`**
@@ -737,7 +698,7 @@ Expect `CKR_OK`.
 rv = C_DestroyObject(hSession, hObject);
 ```
 
-### 5.2.8 Sign message `Sign(hash)`
+### 5.2.7 Sign message `Sign(hash)`
 
 First, we select the mechanism and the key for the next `C_Sign`. Expect `CKR_OK`.
 
@@ -748,7 +709,7 @@ rv = C_SignInit(hSession, &MECH_SIGN, hSkSig);
 ```
 
 The `hSkSig` is `SK_sig`, found with `FindKey(CKO_PRIVATE_KEY, SKI(Cert_sig))`
-([5.2.5](#525-search-for-the-key-findkeykeyclass-id)); it is the only key with `CKA_SIGN = yes` ([4.1](#41-keys)).
+([5.2.4](#524-search-for-the-key-findkeykeyclass-id)); it is the only key with `CKA_SIGN = yes` ([4.1](#41-keys)).
 
 Next, we sign the hash. Expect `CKR_OK` and `signatureLen == 64`: the raw DSTU 4145 signature `r` and `s`, 32 bytes each
 for n of 256 bits. The client converts the signature to
@@ -765,10 +726,10 @@ rv = C_Sign(hSession, hash, 32, signature, &signatureLen);
 The `hash`, `32` are the Kupyna-256 hash computed by the client. The `signature` buffer of 128 bytes is larger than any
 expected signature. The `&signatureLen` is the buffer size on input and the signature length on output.
 
-### 5.2.9 Derive key encryption key `DeriveKEK(hPrivate, point, sharedInfo, role)`
+### 5.2.8 Derive key encryption key `DeriveKEK(hPrivate, point, sharedInfo)`
 
-We compute the KEK inside the token: cofactor DH, then `Dstu7564kdf` ([5.9](#59-key-derivation)); the shared secret Z
-never leaves the token. Expect `CKR_OK` and a KEK handle.
+On the receiving side we compute the KEK inside the token: cofactor DH, then `Dstu7564kdf`
+([5.9](#59-key-derivation)); the shared secret Z never leaves the token. Expect `CKR_OK` and a KEK handle.
 
 **`C_DeriveKey`**
 
@@ -779,9 +740,6 @@ CK_ECDH1_DERIVE_PARAMS dhParams = { CKD_KUPYNA256_KDF,
                                     
 CK_MECHANISM mechDerive = { CKM_DSTU4145_ECDH_COFACTOR_DERIVE, &dhParams, sizeof(dhParams) };
 
-CK_BBOOL canWrap   = (role == ROLE_WRAP)   ? CK_TRUE : CK_FALSE;
-CK_BBOOL canUnwrap = (role == ROLE_UNWRAP) ? CK_TRUE : CK_FALSE;
-
 CK_ATTRIBUTE kekTemplate[] = {
     { CKA_CLASS,       &clsSecret,   sizeof(clsSecret)   },
     { CKA_KEY_TYPE,    &ktKalyna256, sizeof(ktKalyna256) },
@@ -789,8 +747,8 @@ CK_ATTRIBUTE kekTemplate[] = {
     { CKA_TOKEN,       &no,          sizeof(no)          },
     { CKA_SENSITIVE,   &yes,         sizeof(yes)         },
     { CKA_EXTRACTABLE, &no,          sizeof(no)          },
-    { CKA_WRAP,        &canWrap,     sizeof(canWrap)     },
-    { CKA_UNWRAP,      &canUnwrap,   sizeof(canUnwrap)   },
+    { CKA_WRAP,        &no,          sizeof(no)          },
+    { CKA_UNWRAP,      &yes,         sizeof(yes)         },
     { CKA_ENCRYPT,     &no,          sizeof(no)          },
     { CKA_DECRYPT,     &no,          sizeof(no)          },
 };
@@ -801,74 +759,17 @@ rv = C_DeriveKey(hSession, &mechDerive, hPrivate, kekTemplate, COUNT(kekTemplate
 
 The `CKM_DSTU4145_ECDH_COFACTOR_DERIVE` mechanism is cofactor DH, matching the OID
 `id-dhSinglePass-cofactorDH-Dstu7564kdf-scheme`; it rejects small-subgroup points. In `dhParams`: `CKD_KUPYNA256_KDF` is
-the KDF; `sharedInfo`, `sharedInfoLen` are `DER(SharedInfo)` ([5.9](#59-key-derivation)), 95 bytes with UKM or 27 bytes
-without; `point`, `pointLen` are the other party's public point in the token's format (the sender passes the recipient's
-key from `Cert_enc`, the recipient passes `E` from `originatorKey`,
-[OriginatorIdentifierOrKey](#originatoridentifierorkey)). The `hPrivate` is the ephemeral `e` for the sender and
-`SK_enc` (from `FindKey`, [5.2.5](#525-search-for-the-key-findkeykeyclass-id)) for the recipient. The `role` is
-`ROLE_WRAP` for the sender and `ROLE_UNWRAP` for the recipient, so the KEK gets only the right it needs. The `&hKek`
-receives the KEK, a non-extractable session key that is destroyed after use.
+the KDF; `sharedInfo`, `sharedInfoLen` are `DER(SharedInfo)` ([5.9](#59-key-derivation)), 27 bytes
+([5.12.4](#5124-fixed-field-values)); `point`, `pointLen` are the sender's ephemeral public point `E` from
+`originatorKey` ([OriginatorIdentifierOrKey](#originatoridentifierorkey)) in the token's format. The `hPrivate` is
+`SK_enc` (from `FindKey`, [5.2.4](#524-search-for-the-key-findkeykeyclass-id)). The KEK may only unwrap
+(`CKA_UNWRAP = yes`, `CKA_WRAP = no`). The `&hKek` receives the KEK, a non-extractable session key that is destroyed
+after use. Only the recipient makes this call; the sender derives its KEKs in software ([5.7](#57-sending-protocol)).
 
 The `point` MUST have passed validation ([5.11](#511-public-point-validation)) before the call (the mechanism's own
 rejection of small-subgroup points is a second line of defense).
 
-### 5.2.10 Get random bytes `Random(n)`
-
-**`C_GenerateRandom`**
-
-```c
-rv = C_GenerateRandom(hSession, out, n);
-```
-
-The `out` is the output buffer of `n` bytes (`CK_BYTE_PTR`), and `n` the number of bytes (`CK_ULONG`).
-
-### 5.2.11 Import content encryption key `ImportCEK(cek)`
-
-We put the client-formed CEK on the token, so that the token can wrap it. Expect `CKR_OK` and a session object handle.
-
-**`C_CreateObject`**
-
-```c
-CK_ATTRIBUTE cekTemplate[] = {
-    { CKA_CLASS,       &clsSecret,   sizeof(clsSecret)   },
-    { CKA_KEY_TYPE,    &ktKalyna256, sizeof(ktKalyna256) },
-    { CKA_TOKEN,       &no,          sizeof(no)          },
-    { CKA_VALUE,       cek,          32                  },
-    { CKA_SENSITIVE,   &no,          sizeof(no)          },
-    { CKA_EXTRACTABLE, &yes,         sizeof(yes)         },
-    { CKA_ENCRYPT,     &no,          sizeof(no)          },
-    { CKA_DECRYPT,     &no,          sizeof(no)          },
-};
-
-CK_OBJECT_HANDLE hCek;
-
-rv = C_CreateObject(hSession, cekTemplate, 8, &hCek);
-```
-
-The `cek` is the 32-byte CEK from, for example, `Random(32)` ([5.2.10](#5210-get-random-bytes-randomn)). The `&hCek`
-receives the session object that `WrapCEK` ([5.2.12](#5212-wrap-content-encryption-key-wrapcekhkek-hcek)) takes as
-input.
-
-### 5.2.12 Wrap content encryption key `WrapCEK(hKek, hCek)`
-
-We wrap the CEK for one recipient with `Dstu7624Wrap` ([5.10](#510-key-wrap)). Expect `CKR_OK` and
-`wrappedLen == 96`; `wrapped` is then the `encryptedKey` of that recipient's `RecipientEncryptedKey`
-([RecipientEncryptedKeys](#recipientencryptedkeys)).
-
-**`C_WrapKey`**
-
-```c
-CK_BYTE  wrapped[128];
-CK_ULONG wrappedLen = sizeof(wrapped);
-rv = C_WrapKey(hSession, &MECH_WRAP, hKek, hCek, wrapped, &wrappedLen);
-```
-
-The `hKek` comes from `DeriveKEK(/*...*/, ROLE_WRAP)`
-([5.2.9](#529-derive-key-encryption-key-derivekekhprivate-point-sharedinfo-role)), and `hCek` from `ImportCEK`
-([5.2.11](#5211-import-content-encryption-key-importcekcek)). The `wrapped` buffer of 128 bytes is larger than the
-result. The `&wrappedLen` is the buffer size on input and the length on output.
-
-### 5.2.13 Unwrap content encryption key `UnwrapCEK(hKek, wrapped)`
+### 5.2.9 Unwrap content encryption key `UnwrapCEK(hKek, wrapped)`
 
 First, we recover the CEK and let the token check it. Expect `CKR_OK`; `CKR_WRAPPED_KEY_INVALID` (CMAC mismatch,
 [5.10](#510-key-wrap)) makes the message REJECTED ([5.8.1](#581-verification-order)).
@@ -892,8 +793,8 @@ rv = C_UnwrapKey(hSession, &MECH_WRAP, hKek, wrapped, wrappedLen,
                  cekTemplate, COUNT(cekTemplate), &hCek);
 ```
 
-The `hKek` comes from `DeriveKEK(/*...*/, ROLE_UNWRAP)`
-([5.2.9](#529-derive-key-encryption-key-derivekekhprivate-point-sharedinfo-role)). The `wrapped`, `wrappedLen` are the
+The `hKek` comes from `DeriveKEK`
+([5.2.8](#528-derive-key-encryption-key-derivekekhprivate-point-sharedinfo)). The `wrapped`, `wrappedLen` are the
 `encryptedKey` of the recipient's own `RecipientEncryptedKey` ([RecipientEncryptedKeys](#recipientencryptedkeys)), 96
 bytes. The `cekTemplate` makes the CEK readable (`CKA_SENSITIVE = no`), because the content is decrypted on the host.
 The `&hCek` receives the CEK as a session object.
@@ -909,7 +810,7 @@ CK_ATTRIBUTE valueAttribute = { CKA_VALUE, cek, sizeof(cek) };
 rv = C_GetAttributeValue(hSession, hCek, &valueAttribute, 1);
 ```
 
-### 5.2.14 Save certificate after it was issued `StoreCertificate(usage, cert)`
+### 5.2.10 Save certificate after it was issued `StoreCertificate(usage, cert)`
 
 We keep `Cert_sig` or `Cert_enc` on the token, so that any device can read it. Expect `CKR_OK` and a persistent object
 handle.
@@ -940,7 +841,7 @@ The `ski` is the SKI ([4.3](#43-subject-key-identifier-ski)) of the certificate,
 The `subject`, `issuer`, `serial` are the DER of the certificate's `subject`, `issuer`, and `serialNumber`, and `cert`,
 `certLen` the DER of the whole certificate. The `&hCert` receives the persistent certificate object.
 
-### 5.2.15 Read saved certificates `ReadCertificates`
+### 5.2.11 Read saved certificates `ReadCertificates`
 
 First, we list all X.509 certificates on the token. Expect `CKR_OK` for the three calls.
 
@@ -985,48 +886,52 @@ rv = C_GetAttributeValue(hSession, certs[i], certAttributes, 2);
 The `id` of 32 bytes receives the SKI, and `der` of 4096 bytes (more than our certificates need) the certificate. The
 client then takes exactly one certificate with keyUsage `digitalSignature` (`Cert_sig`) and one with
 `keyAgreement` (`Cert_enc`) ([4.1](#41-keys)), each with a `CKA_ID` that matches a private key (`FindKey`,
-[5.2.5](#525-search-for-the-key-findkeykeyclass-id)); otherwise the token is rejected.
+[5.2.4](#524-search-for-the-key-findkeykeyclass-id)); otherwise the token is rejected.
 
 ## 5.3 Token initialization
 
 ### 5.3.1 Proof of possession
 
-The user has to prove that they really know the private key for `PK_enc`. The CA plays the sender on its own token and
-wraps a random challenge to `PK_enc`; only the holder of `SK_enc` can
-unwrap it. Expect `v` equal to the challenge; otherwise registration stops.
+The user has to prove that they really know the private key for `PK_enc`. The proof is indirect (RFC 4211, section
+4.3): the CA issues `Cert_enc` first ([5.3.2](#532-initialization)), encrypts a random challenge to it as an
+`EnvelopedData`, and only the holder of `SK_enc` can decrypt it. Expect `v` equal to the challenge; otherwise
+registration stops and both certificates are discarded, reaching neither the token nor the directory.
 
 ```
-1. CA:  (e, E) = GenerateEphemeral();  challenge = Random(32); h = ImportCEK(challenge)         
-		si = DER(SharedInfo{entityUInfo: Random(64)})
-        w  = WrapCEK(DeriveKEK(e, PK_enc, si, wrap), h)
-          
-2. User:   v  = Token.UnwrapCEK(Token.DeriveKEK(SK_enc, E, si, unwrap), w)
+1. CA:   challenge = random(32)
+         env = EnvelopedData(recipients = {Cert_enc}, content = challenge)
 
-3. CA: POP passes iff v = challenge
+2. User: v = decrypt(env) with SK_enc
+
+3. CA:   POP passes iff v = challenge
 ```
 
-The `(e, E)` is an ephemeral key pair ([5.2.4](#524-generate-new-ephemeral-key-generateephemeral)) on the CA token,
-playing the sender. The `challenge` is 32 random bytes, imported as `h` so the CA token can wrap it. The `si` is a
-`SharedInfo` ([5.9](#59-key-derivation)) with a fresh UKM. The `w` is the challenge wrapped with the KEK from `DH(e,
-PK_enc)` on the CA token. The `v` is what the user token unwraps with the KEK from `DH(SK_enc, E)`. The two KEKs are
-equal, and so `v = challenge`, only if `SK_enc` matches `PK_enc`. Afterwards `e`, `E`, `h`, and both KEKs are destroyed
-on their tokens.
+The `env` is an `EnvelopedData` ([5.6.2](#562-envelopeddata)) built exactly as for a message, with one recipient,
+except that `encryptedContentInfo.contentType` is `id-data` and the content is the 32-byte `challenge` instead of a
+`SignedData`. The CA app plays the sender in software ([5.7](#57-sending-protocol)): it generates the ephemeral key
+`(e, E)`, derives the KEK from `DH(e, PK_enc)` ([5.9](#59-key-derivation)), wraps the CEK ([5.10](#510-key-wrap)) and
+encrypts the challenge. The user side is the receiving protocol ([5.8](#58-receiving-protocol), checks 1–3 of
+[5.8.1](#581-verification-order)): the user token derives the KEK from `DH(SK_enc, E)` and unwraps the CEK. The two
+KEKs are equal, and so `v = challenge`, only if `SK_enc` matches `PK_enc`. Afterwards `e`, the CEK and both KEKs are
+destroyed. A certificate that failed POP is never listed, and a certificate is valid only while listed
+([4.6](#46-certificate-management)), so no revocation is needed.
 
 ```mermaid
 sequenceDiagram
     participant TU as User token
     actor User
     actor CA
-    participant TCA as CA token
-    CA ->> TCA: GenerateEphemeral, ImportCEK(challenge),<br/> DeriveKEK(e, PK_enc, si, wrap), WrapCEK
-    TCA -->> CA: E, w, si
-    CA ->> User: E,w,si
-    User ->> TU: DeriveKEK(SK_enc, E, si, unwrap), UnwrapCEK(w)
-    TU -->> User: v
+    CA ->> CA: challenge = random(32), (e, E) ephemeral, si = DER(SharedInfo)
+    CA ->> CA: KEK = KDF(DH(e, PK_enc), si), env = EnvelopedData(Cert_enc, challenge)
+    CA ->> User: env
+    User ->> TU: DeriveKEK(SK_enc, E, si), UnwrapCEK(encryptedKey)
+    TU -->> User: CEK
+    User ->> User: v = Kalyna-CFB-decrypt(CEK, IV, encryptedContent)
     User -->> CA: v
-    User ->> TU: Destroy KEK, v
+    User ->> TU: Destroy KEK
+    User ->> User: Wipe CEK, v
     CA ->> CA: POP passes iff v = challenge
-    CA ->> TCA: Destroy e, E, h, KEK
+    CA ->> CA: Destroy e, CEK, KEK
 ```
 
 ### 5.3.2 Initialization
@@ -1039,16 +944,17 @@ steps:
 
 1. For `PK_sig`, the CA generates a Certificate Signing Request (CSR, PKCS#10) by building `CertificationRequestInfo`
    with `subject = UID=<UserID>, CN=<display name>` ([4.2](#42-certificate-profile)) and the SPKI of `SK_sig`, and the
-   user token signs `H(DER(CertificationRequestInfo))` with `Sign` ([5.2.8](#528-sign-message-signhash)).
+   user token signs `H(DER(CertificationRequestInfo))` with `Sign` ([5.2.7](#527-sign-message-signhash)).
 2. For `PK_enc`, the CA builds a custom structure `EncKeyBinding ::= SEQUENCE {context UTF8String, userId UserID, encKey
    SubjectPublicKeyInfo, createdAt GeneralizedTime}`, where the `context` is `"MAIL-ENCKEY-v1"` (to separate this
    signature from every other signature made with `SK_sig`), and the `encKey` is the SPKI of `SK_enc`. Then, the user
    token signs `H(DER(EncKeyBinding))` with `Sign`. After this step, the encryption key is bound to the signing key.
-3. Then, the CA and the User execute the POP protocol ([5.3.1](#531-proof-of-possession)).
+3. Then, the CA issues `Cert_sig` and `Cert_enc` ([4.2](#42-certificate-profile)) by signing each `tbsCertificate`
+   with the CA key.
+4. Then, the CA and the User execute the POP protocol ([5.3.1](#531-proof-of-possession)) with `Cert_enc`.
 
-Finally, the CA issues `Cert_sig` and `Cert_enc` ([4.2](#42-certificate-profile)) by signing each `tbsCertificate` with
-the CA key, stores them on the user token
-([5.2.14](#5214-save-certificate-after-it-was-issued-storecertificateusage-cert)), and hands them to the server, which
+Finally, the CA stores both certificates on the user token
+([5.2.10](#5210-save-certificate-after-it-was-issued-storecertificateusage-cert)) and hands them to the server, which
 adds them to the directory ([4.6](#46-certificate-management)).
 
 ```mermaid
@@ -1069,10 +975,10 @@ sequenceDiagram
     CA ->> TU: Sign(H(CertificationRequestInfo)),<br/>Sign(H(EncKeyBinding))
     TU -->> CA: Sig_CRI, Sig_EKB
     CA ->> CA: Verify Sig_CRI and Sig_EKB
-    Note over U, CA: Run POP
     CA ->> CA: Build TBSCert_sig and TBSCert_enc
     CA ->> TCA: Sign(H(TBSCert_sig)) for Cert_sig and<br/>Sign(H(TBSCert_enc)) for Cert_enc
     TCA -->> CA: Cert_sig, Cert_enc
+    Note over U, CA: Run POP with Cert_enc
     CA ->> TU: StoreCertificate(Cert_sig),<br/>StoreCertificate(Cert_enc)
     CA ->> S: Save Cert_sig, Cert_enc
 ```
@@ -1249,13 +1155,13 @@ OuterHeader ::= SEQUENCE {
   blobIds      SEQUENCE OF BlobID }
 ```
 
-| Field        | Value                                                                                                                  |
-|--------------|------------------------------------------------------------------------------------------------------------------------|
-| `version`    | `1`                                                                                                                    |
-| `suiteId`    | `1`                                                                                                                    |
-| `messageId`  | `random(16)`                                                                                                           |
-| `recipients` | every user that has a `RecipientEncryptedKey` in `EnvelopedData` ([5.6.2](#562-envelopeddata)), sender included        |
-| `blobIds`    | `AttachmentRef.blobId` of each attachment, in `index` order ([5.6.4](#564-payload)); empty if there are no attachments |
+| Field        | Value                                                                                                                                                                                 |
+|--------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `version`    | `1`                                                                                                                                                                                   |
+| `suiteId`    | `1`                                                                                                                                                                                   |
+| `messageId`  | `random(16)`                                                                                                                                                                          |
+| `recipients` | every user that has a `RecipientEncryptedKey` in `EnvelopedData` ([5.6.2](#562-envelopeddata)), sender included; the server enforces this on submission ([5.7](#57-sending-protocol)) |
+| `blobIds`    | `AttachmentRef.blobId` of each attachment, in `index` order ([5.6.4](#564-payload)); empty if there are no attachments                                                                |
 
 where content is
 
@@ -1307,7 +1213,7 @@ EnvelopedData ::= SEQUENCE {
 flowchart TB
     ED["EnvelopedData: (version, recipientInfos, encryptedContentInfo)"]
     RI["List of RecipientInfo: KeyAgreeRecipientInfo"]
-    KARI["KeyAgreeRecipientInfo: (version, originator, ukm, keyEncryptionAlgorithm, recipientEncryptedKeys)"]
+    KARI["KeyAgreeRecipientInfo: (version, originator, keyEncryptionAlgorithm, recipientEncryptedKeys)"]
     OK["OriginatorIdentifierOrKey: OriginatorPublicKey: (algorithm, publicKey)"]
     REK["RecipientEncryptedKey: rid, encryptedKey"]
     KEA["KeyEncryptionAlgorithmIdentifier: (algorithm, parameters)"]
@@ -1343,16 +1249,15 @@ RecipientInfo ::= CHOICE {
 KeyAgreeRecipientInfo ::= SEQUENCE {
   version                 CMSVersion,
   originator              [0] EXPLICIT OriginatorIdentifierOrKey,
-  ukm                     [1] EXPLICIT UserKeyingMaterial OPTIONAL,
+  ukm                     [1] EXPLICIT UserKeyingMaterial OPTIONAL, -- unused
   keyEncryptionAlgorithm  KeyEncryptionAlgorithmIdentifier,
   recipientEncryptedKeys  RecipientEncryptedKeys }
 
 ```
 
-| Field          | Value                                                                                                                                                                        |
-|----------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `kari.version` | 3 (following UA RFC 5652)                                                                                                                                                    |
-| `kari.ukm`     | 64 random bytes, carried into `SharedInfo.entityUInfo` ([5.9](#59-key-derivation)) so that the KDF input differs for every message even if an ephemeral key were ever reused |
+| Field          | Value                     |
+|----------------|---------------------------|
+| `kari.version` | 3 (following UA RFC 5652) |
 
 ##### OriginatorIdentifierOrKey
 
@@ -1399,13 +1304,16 @@ RecipientEncryptedKey ::= SEQUENCE {
   encryptedKey  EncryptedKey }                  -- wrapped CEK
 
 KeyAgreeRecipientIdentifier ::= CHOICE {
-  issuerAndSerialNumber  IssuerAndSerialNumber, -- unused
-  rKeyId                 [0] IMPLICIT RecipientKeyIdentifier }
+  issuerAndSerialNumber  IssuerAndSerialNumber,
+  rKeyId                 [0] IMPLICIT RecipientKeyIdentifier } -- unused
 ```
 
-| Field                         | Value                                                                                                                                                                                                                 |
-|-------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `kari.recipientEncryptedKeys` | one entry per recipient (sender included), in the order of `recipients`: `rid = rKeyId(SKI(Cert_enc))`, `encryptedKey` = 96-byte `Dstu7624Wrap` output ([5.2.12](#5212-wrap-content-encryption-key-wrapcekhkek-hcek)) |
+| Field                         | Value                                                                                                                                                                                                                                                |
+|-------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `kari.recipientEncryptedKeys` | one entry per recipient (sender included), in the order of `recipients`: `rid = issuerAndSerialNumber { issuer = CA ([4.5](#45-ca)), serialNumber = Cert_enc.serialNumber }`, `encryptedKey` = 96-byte `Dstu7624Wrap` output ([5.10](#510-key-wrap)) |
+
+The recipient finds its own entry by comparing `rid` with the issuer and the serial number of its own `Cert_enc`
+([5.8](#58-receiving-protocol)).
 
 #### EncryptedContentInfo
 
@@ -1505,7 +1413,7 @@ SignatureValue ::= OCTET STRING
 | `SignerInfo.sid`                | `subjectKeyIdentifier [0]` = `SKI(Cert_sig)` ([4.3](#43-subject-key-identifier-ski)), 32 B                                        |
 | `SignerInfo.digestAlgorithm`    | `{ Kupyna-256 (1.2.804.2.1.1.1.1.2.2.1)}`                                                                                         |
 | `SignerInfo.signatureAlgorithm` | `Dstu4145WithDstu7564(256)pb` (1.2.804.2.1.1.1.1.3.6.1.1)                                                                         |
-| `SignerInfo.signature`          | DSTU 4145 signature (64 B, [5.12.6](#5126-byte-layouts)) for `Kupyna-256(DER(signedAttrs))` ([5.2.8](#528-sign-message-signhash)) |
+| `SignerInfo.signature`          | DSTU 4145 signature (64 B, [5.12.6](#5126-byte-layouts)) for `Kupyna-256(DER(signedAttrs))` ([5.2.7](#527-sign-message-signhash)) |
 
 #### SignedAttributes
 
@@ -1532,7 +1440,7 @@ It MUST contain the following 3 items (DER-sorted on encoding):
 **What is signed.** The signature covers the three attributes above, DER-encoded as a plain `SET OF` (first byte
 `31`). Inside `SignerInfo` the same attributes are tagged `[0] IMPLICIT` (first byte `A0`); that tag is replaced by
 `31` before hashing, on both sides. The `SignerInfo.signature` is the DSTU 4145 signature over `Kupyna-256` of this
-`SET OF` encoding ([5.2.8](#528-sign-message-signhash), [5.12.6](#5126-byte-layouts)).
+`SET OF` encoding ([5.2.7](#527-sign-message-signhash), [5.12.6](#5126-byte-layouts)).
 
 ### 5.6.4 Payload
 
@@ -1614,15 +1522,13 @@ bottom by `attachments[i].blobId` ([5.6.4](#564-payload)), and the two MUST be e
 ## 5.7 Sending protocol
 
 Assume the User holds a valid session token ([5.5](#55-authentication)) and sends it with every request. Then, to send a
-message, the user runs the protocol below. Note that during the protocol, we generate any randomness of `n` bytes in the
-following way (`Token.Random` is [5.2.10](#5210-get-random-bytes-randomn)):
+message, the user runs the protocol below. During the protocol, any randomness of `n` bytes comes from the host:
 
 ```
-random(n) = Token.Random(n) ⊕ Host_DRBG.Generate(n)
+random(n) = Host_DRBG.Generate(n)
 ```
 
-Using such an approach, we ensure that if the randomness from the token is weak, combining it with the host randomness
-may increase the resulting entropy.
+where `Host_DRBG` is a DSTU ISO/IEC 18031 DRBG in the client app ([2.1](#21-ua-standards-register)).
 
 ```mermaid
 sequenceDiagram
@@ -1634,14 +1540,10 @@ sequenceDiagram
     C ->> S: Lookup of {to} ∪ {self}
     S -->> C: Cert_sig, Cert_enc of each recipient
     C ->> C: Validate certificates
-    C ->> T: Random(16)
-    T -->> C: r
-    C ->> C: messageId = r ⊕ Host_DRBG(16)
+    C ->> C: messageId = random(16)
 
     loop each attachment i
-        C ->> T: Random(16), Random(32), Random(32)
-        T -->> C: r1, r2, r3
-        C ->> C: blobId_i, K_i, IV_i = r1, r2, r3 ⊕ Host_DRBG
+        C ->> C: blobId_i, K_i, IV_i = random(16), random(32), random(32)
         C ->> C: blob_i = Kalyna-CFB(K_i, IV_i, file_i), blobHash_i = Kupyna-256(blob_i)
     end
 
@@ -1652,36 +1554,24 @@ sequenceDiagram
     C ->> T: Sign(hSkSig, h)
     T -->> C: signature
     C ->> C: SignedData with signerInfos[0].signature = signature
-    C ->> T: Random(32), Random(32), Random(64)
-    T -->> C: r1, r2, r3
-    C ->> C: CEK, IV, UKM = r1, r2, r3 ⊕ Host_DRBG
+    C ->> C: CEK, IV = random(32), random(32)
     C ->> C: ct = Kalyna-CFB(CEK, IV, DER(SignedData))
-    C ->> T: ImportCEK(CEK)
-    T -->> C: hCek
-    C ->> C: Wipe CEK from memory
-    C ->> T: GenerateEphemeral()
-    T -->> C: hEphPublic, hEphPrivate
-    C ->> T: PublicPoint(hEphPublic)
-    T -->> C: E (token format)
-    C ->> C: E to compressed little-endian for originatorKey, si = DER(SharedInfo with UKM)
+    C ->> C: (e, E) = ephemeral key pair from Host_DRBG
+    C ->> C: E to compressed little-endian for originatorKey, si = DER(SharedInfo)
 
     loop each recipient R, sender included
-        C ->> C: PK_R from Cert_enc(R) to token point format
-        C ->> T: DeriveKEK(hEphPrivate, PK_R, si, ROLE_WRAP)
-        T -->> C: hKek
-        C ->> T: WrapCEK(hKek, hCek)
-        T -->> C: wrapped_R
-        C ->> T: Destroy(hKek)
+        C ->> C: PK_R from Cert_enc(R), KEK_R = KDF(DH(e, PK_R), si)
+        C ->> C: wrapped_R = Dstu7624Wrap(KEK_R, CEK), wipe KEK_R
     end
 
-    C ->> T: Destroy(hCek), Destroy(hEphPrivate), Destroy(hEphPublic)
+    C ->> C: Wipe CEK, e
     C ->> C: Build EnvelopedData, ContentInfo, OuterHeader, OuterEnvelope
     C ->> S: OuterEnvelope + blob_i
     S -->> C: Accepted
 ```
 
 Note that `Validate certificates` includes validating each recipient's public point `PK_R` from `Cert_enc`
-([5.11](#511-public-point-validation)) before it is passed to `DeriveKEK`. A recipient whose point is invalid is not
+([5.11](#511-public-point-validation)) before it is used in `DH(e, PK_R)`. A recipient whose point is invalid is not
 sent to.
 
 `Validate certificates` also binds the returned certificates to the requested identity. For every looked-up `UserID`
@@ -1696,6 +1586,12 @@ and MUST reject a submission whose `messageId` is already in that set. The `mess
 under a new id. A rejected duplicate from a different authenticated user than the original submitter is a security
 event and MUST be logged. The same submission repeated by the original submitter (a retry) is answered `Accepted`
 without storing a second copy.
+
+The server MUST check on submission that `recipientEncryptedKeys` ([RecipientEncryptedKeys](#recipientencryptedkeys))
+and `OuterHeader.recipients` name the same users: exactly one entry per listed `UserID`, whose `rid` is
+`issuerAndSerialNumber` with the CA as issuer and the serial number of that user's `Cert_enc` in the directory, and
+no other entry. A mismatch is a malformed submission and is rejected. Recipients therefore
+need no check of their own beyond their own entry (check 2, [5.8.1](#581-verification-order)).
 
 Blobs have no lifetime of their own. The client submits `OuterEnvelope` first; the server records the `blobIds` it
 declares ([5.6.1](#561-outerenvelope)) and accepts a blob upload only for one of those ids and only while the message
@@ -1723,10 +1619,10 @@ sequenceDiagram
     S -->> C: OuterEnvelope list
 
     loop each OuterEnvelope
-        C ->> C: Find own entry with rid = SKI(Cert_enc)
+        C ->> C: Find own entry with rid = issuerAndSerialNumber = Cert_enc
         C ->> C: Validate E (on curve, not infinity, order n)
-        C ->> C: E to token point format, si = DER(SharedInfo with kari.ukm)
-        C ->> T: DeriveKEK(hSkEnc, E, si, ROLE_UNWRAP)
+        C ->> C: E to token point format, si = DER(SharedInfo)
+        C ->> T: DeriveKEK(hSkEnc, E, si)
         T -->> C: hKek
         C ->> T: UnwrapCEK(hKek, wrapped_own)
         T -->> C: CEK
@@ -1751,36 +1647,37 @@ sequenceDiagram
 
 ### 5.8.1 Verification order
 
-| #  | Check                                                                                                                                                                                                        | On failure                                                         |
-|----|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|--------------------------------------------------------------------|
-| 1  | DER well-formed; known `version` and `suiteId`; algorithms exactly as in present document                                                                                                                    | REJECTED                                                           |
-| 2  | Own `rid` present; `E` valid ([5.11](#511-public-point-validation))                                                                                                                                          | REJECTED                                                           |
-| 3  | `DeriveKEK` ([5.2.9](#529-derive-key-encryption-key-derivekekhprivate-point-sharedinfo-role)) + `UnwrapCEK` ([5.2.13](#5213-unwrap-content-encryption-key-unwrapcekhkek-wrapped)) succeed (wrap check value) | REJECTED                                                           |
-| 4  | Decrypted content is a well-formed `SignedData`                                                                                                                                                              | REJECTED                                                           |
-| 5  | `Cert_sig` in SignedData passes path validation to the pinned CA ([4.5](#45-ca))                                                                                                                             | INVALID                                                            |
-| 6  | Signature valid; `messageDigest` matches `eContent`                                                                                                                                                          | INVALID                                                            |
-| 7  | `Payload.from` = `UserID` of `Cert_sig` ([4.4](#44-userid))                                                                                                                                                  | INVALID                                                            |
-| 8  | `Payload.version`, `suiteId`, `messageId` = outer values ([5.6.1](#561-outerenvelope)); `to ∪ {from}` = outer `recipients`;    attachment `blobId`s in index order = outer `blobIds`                         | INVALID                                                            |
-| 9  | Own `UserID` in outer `recipients`                                                                                                                                                                           | INVALID                                                            |
-| 10 | `Payload.date` in [now − TTL − skew, now + skew] ([5.12.1](#5121-sizes-and-times))                                                                                                                           | INVALID                                                            |
-| 11 | Sender's `Cert_sig` is in the directory ([4.6](#46-certificate-management)) (lookup no older than `T_dir`, [5.12.1](#5121-sizes-and-times))                                                                  | SENDER_REVOKED (or UNKNOWN_STATUS if the directory is unreachable) |
-| 12 | `(from, messageId)` not accepted before within `T_dup` ([5.12.1](#5121-sizes-and-times)); the client SHOULD keep accepted pairs for `T_dup` across sessions                                                  | DUPLICATE (dropped silently)                                       |
-| —  | All checks passed                                                                                                                                                                                            | VALID                                                              |
-|    |                                                                                                                                                                                                              |                                                                    |
+| #  | Check                                                                                                                                                                                                 | On failure                                                         |
+|----|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|--------------------------------------------------------------------|
+| 1  | DER well-formed; known `version` and `suiteId`; algorithms exactly as in present document                                                                                                             | REJECTED                                                           |
+| 2  | Own `rid` present; `E` valid ([5.11](#511-public-point-validation))                                                                                                                                   | REJECTED                                                           |
+| 3  | `DeriveKEK` ([5.2.8](#528-derive-key-encryption-key-derivekekhprivate-point-sharedinfo)) + `UnwrapCEK` ([5.2.9](#529-unwrap-content-encryption-key-unwrapcekhkek-wrapped)) succeed (wrap check value) | REJECTED                                                           |
+| 4  | Decrypted content is a well-formed `SignedData`                                                                                                                                                       | REJECTED                                                           |
+| 5  | `Cert_sig` in SignedData passes path validation to the pinned CA ([4.5](#45-ca))                                                                                                                      | INVALID                                                            |
+| 6  | Signature valid; `messageDigest` matches `eContent`                                                                                                                                                   | INVALID                                                            |
+| 7  | `Payload.from` = `UserID` of `Cert_sig` ([4.4](#44-userid))                                                                                                                                           | INVALID                                                            |
+| 8  | `Payload.version`, `suiteId`, `messageId` = outer values ([5.6.1](#561-outerenvelope)); `to ∪ {from}` = outer `recipients`;    attachment `blobId`s in index order = outer `blobIds`                  | INVALID                                                            |
+| 9  | Own `UserID` in outer `recipients`                                                                                                                                                                    | INVALID                                                            |
+| 10 | `Payload.date` in [now − TTL − skew, now + skew] ([5.12.1](#5121-sizes-and-times))                                                                                                                    | INVALID                                                            |
+| 11 | Sender's `Cert_sig` is in the directory ([4.6](#46-certificate-management)) (lookup no older than `T_dir`, [5.12.1](#5121-sizes-and-times))                                                           | SENDER_REVOKED (or UNKNOWN_STATUS if the directory is unreachable) |
+| 12 | `(from, messageId)` not accepted before within `T_dup` ([5.12.1](#5121-sizes-and-times)); the client SHOULD keep accepted pairs for `T_dup` across sessions                                           | DUPLICATE (dropped silently)                                       |
+| —  | All checks passed                                                                                                                                                                                     | VALID                                                              |
+|    |                                                                                                                                                                                                       |                                                                    |
 
 Attachments: `H(blob)` MUST equal `blobHash` ([AttachmentRef](#attachmentref)) before decryption; otherwise the
 attachment is rejected.
 
 ## 5.9 Key derivation
 
-According to `Dstu7564kdf` we leverage the KDF protocol on the basis of DSTU ISO/IEC 11770-3. The token computes it
-inside `C_DeriveKey` with `CKD_KUPYNA256_KDF`
-([5.2.9](#529-derive-key-encryption-key-derivekekhprivate-point-sharedinfo-role)). Expect the same 32-byte KEK on the
-sender and the recipient side.
+According to `Dstu7564kdf` we leverage the KDF protocol on the basis of DSTU ISO/IEC 11770-3. The recipient's token
+computes it inside `C_DeriveKey` with `CKD_KUPYNA256_KDF`
+([5.2.8](#528-derive-key-encryption-key-derivekekhprivate-point-sharedinfo)); the sender computes it in
+software ([5.7](#57-sending-protocol)). Expect the same 32-byte KEK on the sender and the recipient side.
 
 Using the private key `d` of one side and the public key `P` of another side we compute a shared secret `K = d·h·P`,
 where `h` is a cofactor (4 for the m = 257 curve). Taking `Z` as the x-coordinate of `K` and `ZZ` as `Z` serialized
-in exactly ⌈m/8⌉ = 33 bytes (byte order TBD, [5.12.6](#5126-byte-layouts)), we put a 256-bit key encryption key
+in exactly ⌈m/8⌉ = 33 bytes, most significant byte first ([5.12.6](#5126-byte-layouts)), we put a 256-bit key encryption
+key
 `KEK = Kupyna-256(ZZ ‖ 00 00 00 01 ‖ DER(SharedInfo))` where `00 00 00 01` is the KDF counter.
 
 The `SharedInfo` adds context to the KDF input:
@@ -1792,17 +1689,17 @@ SharedInfo ::= SEQUENCE {
   suppPubInfo  [2] EXPLICIT OCTET STRING }
 ```
 
-The `keyInfo` is `{ id-dstu7624-wrap, NULL }`, the algorithm the KEK is for. The `entityUInfo` is the 64-byte UKM
-(`kari.ukm`, [KeyAgreeRecipientInfo](#keyagreerecipientinfo)), so the same key pair gives a different KEK for every
-message. The `suppPubInfo` is the KEK length in bits as 4 bytes, `00 00 01 00` (256).
+The `keyInfo` is `{ id-dstu7624-wrap, NULL }`, the algorithm the KEK is for. The `entityUInfo` is absent, as no UKM is
+used ([KeyAgreeRecipientInfo](#keyagreerecipientinfo)); the KEK differs for every message because the ephemeral key
+does. The `suppPubInfo` is the KEK length in bits as 4 bytes, `00 00 01 00` (256).
 
 ## 5.10 Key wrap
 
 The CEK is wrapped for each recipient with `Dstu7624Wrap`, the key-wrap algorithm of the UA RFC 5652 profile (Order
-No. 687, section 4, items 15 and 16), identified by `id-dstu7624-wrap` ([5.12.2](#5122-object-identifiers)). The token
-implements it as `CKM_KALYNA_WRAP` ([5.2.12](#5212-wrap-content-encryption-key-wrapcekhkek-hcek),
-[5.2.13](#5213-unwrap-content-encryption-key-unwrapcekhkek-wrapped)). Any other implementation must match the
-definition below.
+No. 687, section 4, items 15 and 16), identified by `id-dstu7624-wrap` ([5.12.2](#5122-object-identifiers)). The sender
+wraps in software ([5.7](#57-sending-protocol)); the recipient's token unwraps with `CKM_KALYNA_WRAP`
+([5.2.9](#529-unwrap-content-encryption-key-unwrapcekhkek-wrapped)). Any implementation must match the definition
+below.
 
 ```
 ICV   = CMAC(CEK, KEK)              -- Kalyna-256/256-CMAC-256, 32 bytes
@@ -1839,7 +1736,7 @@ A point `P = (x, y)` on the m = 257 curve ([4.2](#42-certificate-profile)) is va
 A compressed point ([4.2](#42-certificate-profile)) is decompressed first, the decompression in turn succeeds only for a
 point on the curve, so check 3 reduces to a successful decompression, and check 4 still applies. The checks are made by
 the client or the CA software itself. The token's own rejection of invalid
-points ([5.2.9](#529-derive-key-encryption-key-derivekekhprivate-point-sharedinfo-role), [3.1.2](#312-users-token)) is a
+points ([5.2.8](#528-derive-key-encryption-key-derivekekhprivate-point-sharedinfo), [3.1.2](#312-users-token)) is a
 second line of defense. A point that fails validation is a malformed structure: the message is
 REJECTED ([5.8.1](#581-verification-order)), the recipient is not sent to, or the registration stops.
 
@@ -1862,13 +1759,12 @@ REJECTED ([5.8.1](#581-verification-order)), the recipient is not sent to, or th
 | IV (CFB)                                | 32 B                    |
 | CFB feedback width `q`                  | 256 bits (full block)   |
 | KEK                                     | 32 B                    |
-| UKM (`entityUInfo`)                     | 64 B                    |
 | Wrapped CEK (`encryptedKey`)            | 96 B                    |
 | Raw DSTU 4145 signature from the token  | 64 B (TBC, 5.12.6)      |
 | Signature on the wire                   | 64 B, `r` LE ‖ `s` LE   |
 | Digest to field element                 | little-endian, 256 bits |
 | Compressed public point (m = 257)       | 33 B, little-endian     |
-| `ZZ` (KDF input, x-coordinate of `K`)   | 33 B, byte order TBD    |
+| `ZZ` (KDF input, x-coordinate of `K`)   | 33 B, big-endian        |
 | SKI, UserID                             | 32 B                    |
 | `messageId`, `blobId`                   | 16 B                    |
 | Certificate `serialNumber`              | 128-bit random          |
@@ -1934,7 +1830,7 @@ REJECTED ([5.8.1](#581-verification-order)), the recipient is not sent to, or th
 | `SharedInfo.keyInfo`                                             | `{ id-dstu7624-wrap, NULL }`                                                            |
 | `SharedInfo.suppPubInfo`                                         | `00 00 01 00` (256 bits)                                                                |
 | KDF counter                                                      | `00 00 00 01`                                                                           |
-| `DER(SharedInfo)` length                                         | 95 B with UKM, 27 B without                                                             |
+| `DER(SharedInfo)` length                                         | 27 B (no `entityUInfo`)                                                                 |
 | `IV1` (`Dstu7624Wrap` outer IV, Order No. 687 item 15)           | `6973271D6E611D06616715046C65504C2020004F6D68011F65610C0C73734714` (hex, as serialized) |
 | Cofactor `h` (m = 257 curve)                                     | 4                                                                                       |
 | `EC_PARAMS` (DER of the curve OID)                               | `06 0E 2A 86 24 02 01 01 01 01 03 06 01 01 02 06`                                       |
@@ -1960,7 +1856,7 @@ offsets from the `*_VENDOR_DEFINED` base `0x80000000`.
 The signature algorithm OID `1.2.804.2.1.1.1.1.3.6.1.1` ([5.12.2](#5122-object-identifiers)) is registered as the
 Little-Endian encoding format of DSTU 4145 (Requirements for the structure of OIDs, Minjust/SSSCIP Order No. 1236/5/453
 with the 2017 amendments). Therefore, every field element, point and signature value in this document is serialized the
-least significant byte first.
+least significant byte first, with one exception: `ZZ` in the KDF input (below).
 
 #### Curve point
 
@@ -2002,7 +1898,13 @@ plain byte string: `messageDigest`, `blobHash`, SKI and UserID are compared byte
 
 #### ZZ in KDF input
 
-The byte order of `ZZ` in the KDF input ([5.9](#59-key-derivation)) is TBD.
+`ZZ` ([5.9](#59-key-derivation)) is the x-coordinate of `K` as an integer, most significant byte first, left-padded
+with zero to 33 bytes. It is the one big-endian value in this document: the Technical Specifications to RFC 5652
+(Order No. 687) do not fix the order, and big-endian is what the UAPKI library hashes, so it is chosen for
+interoperability with UAPKI-based tools. An implementation that holds `Z` little-endian reverses the 33 bytes before
+the KDF. Whether the token's `CKD_KUPYNA256_KDF`
+([5.2.8](#528-derive-key-encryption-key-derivekekhprivate-point-sharedinfo)) uses this order is TBC against the
+token.
 
 # 6. Assumptions and known problems
 

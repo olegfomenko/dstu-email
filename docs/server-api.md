@@ -223,8 +223,9 @@ SubmitMessageResponse ::= SEQUENCE {
 ```
 
 **Failures:** `400 rejected` when `header.version` or `header.suiteId` is not 1, `content.contentType` is not
-`id-envelopedData`, `content.content` is not one DER value, or `recipients` (at most 64) or `blobIds` (at most 32)
-has a repeated value; `409 duplicate` when `messageId` was accepted within `T_dup` by another submitter or with a
+`id-envelopedData`, `content.content` is not one well-formed `EnvelopedData`, `recipients` (at most 64) or
+`blobIds` (at most 32) has a repeated value, or `recipientEncryptedKeys` does not match `recipients`; `409 duplicate`
+when `messageId` was accepted within `T_dup` by another submitter or with a
 different body (logged as a security event when the submitter differs); `403 notRecipient` when the caller is not in
 `recipients`; `404 recipientUnknown` when a recipient has no `Cert_sig` and `Cert_enc` in the directory, with every
 such recipient in `userIds`.
