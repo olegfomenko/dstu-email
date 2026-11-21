@@ -5,7 +5,7 @@ use std::sync::Mutex;
 
 use crate::ba::Ba;
 use crate::error::{check, Result};
-use uapkic_sys as sys;
+use crate::sys;
 
 static LOCK: Mutex<()> = Mutex::new(());
 

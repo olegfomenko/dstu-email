@@ -3,7 +3,7 @@
 use std::ptr;
 
 use crate::error::{Error, Result};
-use uapkic_sys as sys;
+use crate::sys;
 
 /// An owned `ByteArray`. Freed with `ba_free_private`, which wipes the buffer, so it is fit for keys.
 pub(crate) struct Ba {

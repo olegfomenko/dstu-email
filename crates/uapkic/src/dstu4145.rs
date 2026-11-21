@@ -7,7 +7,7 @@
 
 use crate::ba::{Ba, Out};
 use crate::error::{check, expect_len, Error, Result};
-use uapkic_sys as sys;
+use crate::sys;
 
 /// Length of a scalar and of each signature half, in bytes.
 pub const SCALAR_LEN: usize = 32;

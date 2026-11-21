@@ -12,7 +12,7 @@
 
 use crate::ba::{Ba, Out};
 use crate::error::{check, expect_len, Result};
-use uapkic_sys as sys;
+use crate::sys;
 
 /// Key-encryption-key and content-encryption-key length, in bytes.
 pub const KEY_LEN: usize = 32;

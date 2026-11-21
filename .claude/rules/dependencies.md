@@ -6,6 +6,6 @@
 - New crates need the operator's approval.
 - `third_party/uapki` is a pinned git submodule. Never edit files inside it and never move the pin without approval.
   Anything the library lacks is written in our own crates.
-- `unsafe` is allowed only in `crates/uapkic-sys` and `crates/uapkic`; every `unsafe` block carries a `// SAFETY:`
-  comment. No C pointer crosses out of `crates/uapkic`.
+- `unsafe` is allowed only in `crates/uapkic` (raw bindings in its private `sys` module, safe wrappers around them);
+  every `unsafe` block carries a `// SAFETY:` comment. No C pointer crosses out of `crates/uapkic`.
 - `cargo fmt --all` and `cargo clippy --all-targets` are clean before work is reported as done.

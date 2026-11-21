@@ -148,10 +148,11 @@ pub async fn insert_user(
     id: &UserId,
     record: &UserRecord,
     serials: &[Vec<u8>; 2],
+    ski_enc: &[u8],
 ) -> StoreResult<bool> {
     let done = sqlx::query(
-        "INSERT INTO users (user_id, cert_sig, cert_enc, display_name, serial_sig, serial_enc) \
-         VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING",
+        "INSERT INTO users (user_id, cert_sig, cert_enc, display_name, serial_sig, serial_enc, ski_enc) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT DO NOTHING",
     )
     .bind(id.as_slice())
     .bind(record.cert_sig.to_der()?)
@@ -159,9 +160,34 @@ pub async fn insert_user(
     .bind(&record.display_name)
     .bind(&serials[0])
     .bind(&serials[1])
+    .bind(ski_enc)
     .execute(db)
     .await?;
     Ok(done.rows_affected() == 1)
+}
+
+/// The `Cert_enc` SKI of every listed user among `ids`; a user that is absent or removed has no
+/// row in the answer.
+pub async fn get_enc_skis(
+    db: impl PgExecutor<'_>,
+    ids: &[UserId],
+) -> StoreResult<Vec<(UserId, Vec<u8>)>> {
+    let ids: Vec<Vec<u8>> = ids.iter().map(|id| id.to_vec()).collect();
+    let rows = sqlx::query(
+        "SELECT user_id, ski_enc FROM users WHERE user_id = ANY($1) AND revoked_by IS NULL",
+    )
+    .bind(&ids)
+    .fetch_all(db)
+    .await?;
+    rows.iter()
+        .map(|r| {
+            let id: Vec<u8> = r.get("user_id");
+            let id: UserId = id
+                .try_into()
+                .map_err(|_| StoreError("user_id length".into()))?;
+            Ok((id, r.get("ski_enc")))
+        })
+        .collect()
 }
 
 /// Records the CRL; `false` when `number` is not greater than every applied one.

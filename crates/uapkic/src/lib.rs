@@ -22,6 +22,7 @@ mod error;
 pub mod hash;
 pub mod kalyna;
 pub mod selftest;
+mod sys;
 pub mod wrap;
 
 pub use error::{Error, Result};

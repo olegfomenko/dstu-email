@@ -10,12 +10,12 @@ are Unix seconds (`BIGINT`); identifiers, serials and certificates are raw bytes
 
 ## Abbreviations
 
-| Term    | Meaning                                                                   |
-|---------|---------------------------------------------------------------------------|
-| CRL     | Certificate revocation list issued by the CA (5.4)                        |
-| TTL     | Message lifetime, 24 h (5.12.1)                                           |
-| T_dup   | TTL plus the clock skew, how long a message row is kept                    |
-| SKI     | Subject key identifier                                                    |
+| Term  | Meaning                                                 |
+|-------|---------------------------------------------------------|
+| CRL   | Certificate revocation list issued by the CA (5.4)      |
+| TTL   | Message lifetime, 24 h (5.12.1)                         |
+| T_dup | TTL plus the clock skew, how long a message row is kept |
+| SKI   | Subject key identifier                                  |
 
 ## Diagram
 
@@ -26,29 +26,30 @@ erDiagram
         bigint applied_at
     }
     users {
-        bytea  user_id PK "Kupyna-256(DER(SPKI of Cert_sig))"
-        bytea  cert_sig "DER"
-        bytea  cert_enc "DER"
-        text   display_name
-        bytea  serial_sig "serial of Cert_sig"
-        bytea  serial_enc "serial of Cert_enc"
+        bytea user_id PK "Kupyna-256(DER(SPKI of Cert_sig))"
+        bytea cert_sig "DER"
+        bytea cert_enc "DER"
+        text display_name
+        bytea serial_sig "serial of Cert_sig"
+        bytea serial_enc "serial of Cert_enc"
+        bytea ski_enc "SKI of Cert_enc; matched against rid on submission"
         bigint revoked_by FK "NULL while listed; never deleted"
     }
     revoked_serials {
-        bytea  serial PK "every serial of every applied CRL"
+        bytea serial PK "every serial of every applied CRL"
         bigint crl_number FK
     }
     nonces {
-        bytea  nonce PK "32 bytes, used once"
-        bytea  user_id
+        bytea nonce PK "32 bytes, used once"
+        bytea user_id
         bigint issued_at "expires after 60 s"
     }
     messages {
-        bytea     message_id PK
-        bytea     submitter
-        bytea     body "OuterEnvelope DER as received"
-        bytea     body_hash "Kupyna-256 of the body"
-        bigint    submitted_at "readable for TTL, kept for T_dup"
+        bytea message_id PK
+        bytea submitter
+        bytea body "OuterEnvelope DER as received"
+        bytea body_hash "Kupyna-256 of the body"
+        bigint submitted_at "readable for TTL, kept for T_dup"
         bigserial cursor UK "global mailbox order"
     }
     message_recipients {
@@ -58,15 +59,15 @@ erDiagram
     message_blobs {
         bytea blob_id PK
         bytea message_id FK
-        int   position "index in OuterHeader.blobIds"
+        int position "index in OuterHeader.blobIds"
         bytea data "NULL until uploaded"
     }
 
-    messages ||--|{ message_recipients : "listed in OuterHeader.recipients"
-    messages ||--o{ message_blobs : "declared in OuterHeader.blobIds"
-    crls ||--o{ revoked_serials : "carried"
-    crls |o--o{ users : "removed by"
-    users ||..o{ nonces : "challenge issued to"
+    messages ||--|{ message_recipients: "listed in OuterHeader.recipients"
+    messages ||--o{ message_blobs: "declared in OuterHeader.blobIds"
+    crls ||--o{ revoked_serials: "carried"
+    crls |o--o{ users: "removed by"
+    users ||..o{ nonces: "challenge issued to"
 ```
 
 Solid lines are foreign keys (the message children with `ON DELETE CASCADE`); the dotted line is a relation the
@@ -111,15 +112,16 @@ and blobs in one statement.
 
 ## Lifetimes
 
-| Table                      | Removed when                                               |
-|----------------------------|------------------------------------------------------------|
-| `nonces`                   | `issued_at` + 60 s has passed, or on first use              |
-| `messages` and children    | `submitted_at` + T_dup has passed; unreadable after TTL     |
-| `users`                    | never; `revoked_by` is set when a CRL revokes one of its serials |
-| `crls`, `revoked_serials`  | never                                                      |
+| Table                     | Removed when                                                     |
+|---------------------------|------------------------------------------------------------------|
+| `nonces`                  | `issued_at` + 60 s has passed, or on first use                   |
+| `messages` and children   | `submitted_at` + T_dup has passed; unreadable after TTL          |
+| `users`                   | never; `revoked_by` is set when a CRL revokes one of its serials |
+| `crls`, `revoked_serials` | never                                                            |
 
 Every read filters on TTL, so a message is never served after its TTL whether or not the sweep ran, and no blob
-can be uploaded into an expired message during the `T_dup` window. The sweep (`store::delete_expired`) is housekeeping: the
+can be uploaded into an expired message during the `T_dup` window. The sweep (`store::delete_expired`) is housekeeping:
+the
 server runs it every minute from a background task, deleting messages older than `T_dup` with their children and
 nonces past the challenge validity. A submit that meets a message row older than `T_dup` the sweep has not reached
 treats the id as free, deletes the row and stores the new message.

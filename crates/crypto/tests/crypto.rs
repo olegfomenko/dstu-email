@@ -14,8 +14,9 @@ use zeroize::Zeroizing;
 fn kdf_is_kupyna_over_zz_counter_sharedinfo() {
     let z: [u8; 33] = core::array::from_fn(|i| (i as u8).wrapping_mul(3).wrapping_add(1));
     let si = b"\x30\x1b\x30\x0f\x06\x0b\x2a\x86\x24\x02\x01\x01\x01\x01\x01\x03\x0b\x05\x00\xa2\x06\x04\x04\x00\x00\x01\x00";
+    // ZZ big-endian: the x-coordinate reversed (5.12.6)
     let mut input = Vec::new();
-    input.extend_from_slice(&z);
+    input.extend(z.iter().rev());
     input.extend_from_slice(&[0, 0, 0, 1]);
     input.extend_from_slice(si);
     assert_eq!(kdf::kek(&z, si).unwrap(), hash::kupyna256(&input).unwrap());

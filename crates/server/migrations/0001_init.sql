@@ -16,6 +16,7 @@ CREATE TABLE users (
     display_name TEXT  NOT NULL,
     serial_sig   BYTEA NOT NULL,
     serial_enc   BYTEA NOT NULL,
+    ski_enc      BYTEA NOT NULL,
     revoked_by   BIGINT REFERENCES crls (number)
 );
 

@@ -1982,17 +1982,10 @@ checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 name = "uapkic"
 version = "0.1.0"
 dependencies = [
- "hex",
- "thiserror",
- "uapkic-sys",
-]
-
-[[package]]
-name = "uapkic-sys"
-version = "0.1.0"
-dependencies = [
  "bindgen",
  "cmake",
+ "hex",
+ "thiserror",
 ]
 
 [[package]]

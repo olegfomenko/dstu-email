@@ -96,7 +96,7 @@ fn configure_android(cfg: &mut cmake::Config) {
     .iter()
     .find_map(env::var_os)
     .map(PathBuf::from)
-    .expect("set ANDROID_NDK_HOME to the Android NDK to build uapkic-sys for Android");
+    .expect("set ANDROID_NDK_HOME to the Android NDK to build uapkic for Android");
     let toolchain = ndk.join("build/cmake/android.toolchain.cmake");
     assert!(
         toolchain.is_file(),

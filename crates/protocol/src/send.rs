@@ -12,6 +12,7 @@ use crate::cms::{EnvelopedData, SignedData};
 use crate::envelope::Recipient;
 use crate::error::{require, Result};
 use crate::keys::{self, BlobId, MessageId, UserId};
+use crate::oid;
 use crate::outer::{OuterEnvelope, OuterHeader};
 use crate::payload::{self, Payload};
 use crate::time::UnixSeconds;
@@ -169,7 +170,15 @@ pub fn compose(
     let cek: [u8; 32] = random::combined_array(backend)?;
     let iv: [u8; 32] = random::combined_array(backend)?;
     let ukm = random::combined_array(backend)?;
-    let enveloped = EnvelopedData::seal(backend, &recipients, &signed.to_der()?, &cek, &iv, &ukm)?;
+    let enveloped = EnvelopedData::seal(
+        backend,
+        &recipients,
+        oid::ID_SIGNED_DATA,
+        &signed.to_der()?,
+        &cek,
+        &iv,
+        &ukm,
+    )?;
 
     let mut all_recipients = to_ids;
     all_recipients.push(sender.user_id);

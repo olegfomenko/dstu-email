@@ -2,7 +2,7 @@
 
 use crate::ba::{Ba, Out};
 use crate::error::{check, Error, Result};
-use uapkic_sys as sys;
+use crate::sys;
 
 /// Output length of Kupyna-256, KMAC-256 and the key length this crate uses for KMAC, in bytes.
 pub const LEN: usize = 32;

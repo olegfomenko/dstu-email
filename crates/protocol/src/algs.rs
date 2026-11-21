@@ -28,6 +28,13 @@ fn with_null(algorithm: ObjectIdentifier) -> AlgorithmIdentifier {
     }
 }
 
+fn without_params(algorithm: ObjectIdentifier) -> AlgorithmIdentifier {
+    AlgorithmIdentifier {
+        oid: algorithm,
+        parameters: None,
+    }
+}
+
 fn with_params<T: Encode>(algorithm: ObjectIdentifier, params: &T) -> Result<AlgorithmIdentifier> {
     Ok(AlgorithmIdentifier {
         oid: algorithm,
@@ -35,9 +42,10 @@ fn with_params<T: Encode>(algorithm: ObjectIdentifier, params: &T) -> Result<Alg
     })
 }
 
-/// Signature algorithm of certificates, CRLs and `SignerInfo`: `{ Dstu4145WithDstu7564(256)pb, NULL }`.
+/// Signature algorithm of certificates, CRLs and `SignerInfo`: `Dstu4145WithDstu7564(256)pb`, parameters
+/// absent (5.12.4).
 pub fn signature() -> AlgorithmIdentifier {
-    with_null(oid::DSTU4145_WITH_KUPYNA256_PB)
+    without_params(oid::DSTU4145_WITH_KUPYNA256_PB)
 }
 
 /// Public key algorithm of `SubjectPublicKeyInfo` and `OriginatorPublicKey`:
@@ -57,10 +65,9 @@ pub fn originator_key() -> AlgorithmIdentifier {
     with_null(oid::DSTU4145_WITH_KUPYNA256_PB)
 }
 
-/// Digest algorithm: `{ Kupyna-256, NULL }`. The specification fixes the OID and leaves the
-/// parameters unstated; `NULL` is encoded and either `NULL` or absent parameters are accepted.
+/// Digest algorithm: `Kupyna-256`, parameters absent (5.12.4).
 pub fn digest() -> AlgorithmIdentifier {
-    with_null(oid::KUPYNA256)
+    without_params(oid::KUPYNA256)
 }
 
 /// Key wrap algorithm: `{ id-dstu7624-wrap, NULL }` (5.9 `keyInfo`, 5.6.2 parameters).
@@ -93,14 +100,9 @@ pub fn expect(
     require(actual.to_der()? == expected.to_der()?, what)
 }
 
-/// Requires the digest algorithm of the profile, with `NULL` or absent parameters.
+/// Requires the digest algorithm of the profile.
 pub fn expect_digest(actual: &AlgorithmIdentifier, what: &'static str) -> Result<()> {
-    require(actual.oid == oid::KUPYNA256, what)?;
-    match &actual.parameters {
-        None => Ok(()),
-        Some(p) if p.is_null() => Ok(()),
-        Some(_) => Err(crate::Error::Profile(what)),
-    }
+    expect(actual, &digest(), what)
 }
 
 /// Requires the content encryption algorithm of the profile and returns its IV.

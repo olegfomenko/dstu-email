@@ -1,7 +1,7 @@
 //! The library's built-in known-answer self-tests.
 
 use crate::error::{check, Result};
-use uapkic_sys as sys;
+use crate::sys;
 
 pub fn dstu4145() -> Result<()> {
     // SAFETY: no arguments.

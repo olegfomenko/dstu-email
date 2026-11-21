@@ -71,10 +71,6 @@ fn register(ca: &mut Ca, display_name: &str) -> User {
     assert_eq!(applicant.pk_sig, keys.sig_point);
     assert_eq!(applicant.pk_enc, keys.enc_point);
 
-    let (pop, challenge) = Pop::start(&mut ca.backend, &applicant.pk_enc).unwrap();
-    let v = keys.answer_pop(&mut ub, &curve, &challenge).unwrap();
-    pop.check(&v).unwrap();
-
     let (cert_sig, cert_enc) = applicant
         .issue(
             &mut ca.backend,
@@ -84,6 +80,10 @@ fn register(ca: &mut Ca, display_name: &str) -> User {
             NOW + TWO_YEARS,
         )
         .unwrap();
+    // indirect proof of possession: the challenge is sealed for the issued Cert_enc
+    let (pop, env) = Pop::start(&mut ca.backend, &cert_enc).unwrap();
+    let v = keys.answer_pop(&mut ub, &curve, &env).unwrap();
+    pop.check(&v).unwrap();
     cert_sig
         .validate_user(&mut curve, Kind::UserSig, &ca.cert, NOW)
         .unwrap();
@@ -159,8 +159,8 @@ fn registration_issues_a_valid_pair_and_refuses_a_bad_binding_or_pop() {
     ));
 
     // the proof of possession fails for a key holder without SK_enc
-    let (pop, challenge) = Pop::start(&mut ca.backend, &alice.keys.enc_point).unwrap();
-    let wrong = mkeys.answer_pop(&mut mallory, &curve, &challenge);
+    let (pop, env) = Pop::start(&mut ca.backend, &alice.cert_enc).unwrap();
+    let wrong = mkeys.answer_pop(&mut mallory, &curve, &env);
     match wrong {
         Err(_) => {}
         Ok(v) => assert!(pop.check(&v).is_err()),

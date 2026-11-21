@@ -3,7 +3,7 @@
 
 use crate::ba::{Ba, Out};
 use crate::error::{check, expect_len, Error, Result};
-use uapkic_sys as sys;
+use crate::sys;
 
 /// Key, block, IV and CMAC length of Kalyna-256/256, in bytes.
 pub const BLOCK: usize = 32;

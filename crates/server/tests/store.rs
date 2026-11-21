@@ -120,25 +120,39 @@ async fn storage(store: &Store) {
 
     // directory: the key decides a second insert; a row reads back listed
     assert_eq!(store::get_user_row(db, &alice.user_id).await.unwrap(), None);
-    assert!(
-        store::insert_user(db, &alice.user_id, &alice_rec, &alice_serials)
-            .await
-            .unwrap()
-    );
-    assert!(
-        !store::insert_user(db, &alice.user_id, &bob_rec, &bob_serials)
-            .await
-            .unwrap()
-    );
+    assert!(store::insert_user(
+        db,
+        &alice.user_id,
+        &alice_rec,
+        &alice_serials,
+        &alice_rec.cert_enc.ski().unwrap(),
+    )
+    .await
+    .unwrap());
+    assert!(!store::insert_user(
+        db,
+        &alice.user_id,
+        &bob_rec,
+        &bob_serials,
+        &bob_rec.cert_enc.ski().unwrap(),
+    )
+    .await
+    .unwrap());
     assert_eq!(
         store::get_listed_user(db, &alice.user_id).await.unwrap(),
         Some(alice_rec.clone())
     );
     assert!(store::is_listed(db, &alice.user_id).await.unwrap());
     assert!(!store::is_listed(db, &bob.user_id).await.unwrap());
-    assert!(store::insert_user(db, &bob.user_id, &bob_rec, &bob_serials)
-        .await
-        .unwrap());
+    assert!(store::insert_user(
+        db,
+        &bob.user_id,
+        &bob_rec,
+        &bob_serials,
+        &bob_rec.cert_enc.ski().unwrap(),
+    )
+    .await
+    .unwrap());
 
     // nonces: taken once
     store::insert_nonce(db, &[1u8; 32], &alice.user_id, NOW)
@@ -310,11 +324,15 @@ async fn storage(store: &Store) {
             .unwrap()
             .revoked
     );
-    assert!(
-        !store::insert_user(db, &bob.user_id, &bob_rec, &bob_serials)
-            .await
-            .unwrap()
-    );
+    assert!(!store::insert_user(
+        db,
+        &bob.user_id,
+        &bob_rec,
+        &bob_serials,
+        &bob_rec.cert_enc.ski().unwrap(),
+    )
+    .await
+    .unwrap());
     assert!(
         store::is_serial_revoked(db, &[alice_serials[0].clone(), bob_serials[0].clone()])
             .await

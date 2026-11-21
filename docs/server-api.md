@@ -223,11 +223,12 @@ SubmitMessageResponse ::= SEQUENCE {
 ```
 
 **Failures:** `400 rejected` when `header.version` or `header.suiteId` is not 1, `content.contentType` is not
-`id-envelopedData`, `content.content` is not one DER value, or `recipients` (at most 64) or `blobIds` (at most 32)
-has a repeated value; `409 duplicate` when `messageId` was accepted within `T_dup` by another submitter or with a
-different body (logged as a security event when the submitter differs); `403 notRecipient` when the caller is not in
-`recipients`; `404 recipientUnknown` when a recipient has no `Cert_sig` and `Cert_enc` in the directory, with every
-such recipient in `userIds`.
+`id-envelopedData`, `content.content` is not one well-formed `EnvelopedData`, or `recipients` (at most 64) or
+`blobIds` (at most 32) has a repeated value; `409 duplicate` when `messageId` was accepted within `T_dup` by another
+submitter or with a different body (logged as a security event when the submitter differs); `403 notRecipient` when
+the caller is not in `recipients`; `404 recipientUnknown` when a recipient has no `Cert_sig` and `Cert_enc` in the
+directory, with every such recipient in `userIds`; and, once every recipient is listed, `400 rejected` when
+`recipientEncryptedKeys` does not match `recipients` (protocol 5.7).
 
 **On success**, in one transaction: stores the body as received, records every `blobId` of `header.blobIds` as
 awaiting upload, adds the message to the mailbox of every recipient with the next cursor value (visible once every

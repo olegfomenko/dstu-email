@@ -32,10 +32,10 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 /// Maps a `uapkic` return code to a `Result`.
 pub(crate) fn check(code: i32) -> Result<()> {
-    const RET_OK: i32 = uapkic_sys::RET_OK as i32;
-    const RET_VERIFY_FAILED: i32 = uapkic_sys::RET_VERIFY_FAILED as i32;
-    const RET_INVALID_MAC: i32 = uapkic_sys::RET_INVALID_MAC as i32;
-    const RET_INVALID_PUBLIC_KEY: i32 = uapkic_sys::RET_INVALID_PUBLIC_KEY as i32;
+    const RET_OK: i32 = crate::sys::RET_OK as i32;
+    const RET_VERIFY_FAILED: i32 = crate::sys::RET_VERIFY_FAILED as i32;
+    const RET_INVALID_MAC: i32 = crate::sys::RET_INVALID_MAC as i32;
+    const RET_INVALID_PUBLIC_KEY: i32 = crate::sys::RET_INVALID_PUBLIC_KEY as i32;
     match code {
         RET_OK => Ok(()),
         RET_VERIFY_FAILED | RET_INVALID_MAC => Err(Error::VerifyFailed),

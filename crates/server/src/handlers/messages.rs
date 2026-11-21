@@ -7,6 +7,8 @@ use api::types::{
 use api::{limits, ApiError, Endpoint};
 use axum::extract::{Path, Request, State};
 use axum::response::Response;
+use protocol::cms::EnvelopedData;
+use protocol::keys::UserId;
 use protocol::outer::OuterEnvelope;
 use uapkic::hash;
 
@@ -15,15 +17,16 @@ use crate::error::{Fail, Result};
 use crate::http::{bytes_ok, der_ok, read_body, Der, Session};
 use crate::store::{self, NewMessage, T_DUP};
 
-/// `POST /v1/messages`. Failures in order: `400 rejected`, `409 duplicate`, `403 notRecipient`,
-/// `404 recipientUnknown`. A resend of the same body by the same submitter within `T_dup` is
-/// answered like the first submission.
+/// `POST /v1/messages`. Failures in order: `400 rejected` for the structure, `409 duplicate`,
+/// `403 notRecipient`, `404 recipientUnknown`, and last `400 rejected` when the recipient key
+/// entries do not match `recipients` (5.7), the one rule that needs the directory. A resend of the
+/// same body by the same submitter within `T_dup` is answered like the first submission.
 pub async fn submit(
     State(state): State<SharedState>,
     Session(caller): Session,
     req: Der<OuterEnvelope, { limits::MAX_SUBMIT_MESSAGE_BODY }>,
 ) -> Result<Response> {
-    let checked = check_submit_message(&req.value)?;
+    let (checked, enveloped) = check_submit_message(&req.value)?;
     let now = state.now();
     let message = NewMessage {
         id: checked.message_id,
@@ -58,19 +61,37 @@ pub async fn submit(
     if !message.recipients.contains(&caller) {
         return Err(Fail::not_recipient());
     }
-    let mut unknown = Vec::new();
-    for r in &message.recipients {
-        if !store::is_listed(&mut *tx, r).await? {
-            unknown.push(*r);
-        }
-    }
+    let listed = store::get_enc_skis(&mut *tx, &message.recipients).await?;
+    let unknown: Vec<_> = message
+        .recipients
+        .iter()
+        .filter(|r| !listed.iter().any(|(id, _)| id == *r))
+        .copied()
+        .collect();
     if !unknown.is_empty() {
         return Err(Fail(ApiError::recipient_unknown(&unknown)?));
     }
+    check_recipient_entries(&enveloped, &listed)?;
     store::insert_recipients(&mut *tx, &message.id, &message.recipients).await?;
     store::insert_blobs(&mut *tx, &message.id, &message.blob_ids).await?;
     tx.commit().await?;
     der_ok(&SubmitMessageResponse::new(&message.id, now)?)
+}
+
+/// The rule of 5.7 the directory enforces: one recipient entry per listed `UserID`, its `rid` the
+/// SKI of that user's `Cert_enc`, and no other entry.
+fn check_recipient_entries(enveloped: &EnvelopedData, listed: &[(UserId, Vec<u8>)]) -> Result<()> {
+    let mut found = enveloped.recipients().map_err(|_| Fail::rejected())?;
+    let mut expected: Vec<&[u8]> = listed.iter().map(|(_, s)| s.as_slice()).collect();
+    if found.len() != expected.len() {
+        return Err(Fail::rejected());
+    }
+    expected.sort_unstable();
+    found.sort_unstable();
+    if expected != found {
+        return Err(Fail::rejected());
+    }
+    Ok(())
 }
 
 /// `PUT /v1/blobs/{blobId}`. Failures in order: `400 rejected`, `404 blobUnknown`,

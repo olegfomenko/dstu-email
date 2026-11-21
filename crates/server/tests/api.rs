@@ -799,6 +799,36 @@ async fn submit_by_a_non_recipient_is_403_not_recipient() {
 }
 
 #[tokio::test]
+async fn submit_whose_recipient_entries_do_not_match_recipients_is_400_rejected() {
+    let Some(mut app) = app().await else {
+        return;
+    };
+    let mut alice = app.register("Alice").await;
+    let bob = app.register("Bob").await;
+    let carol = app.register("Carol").await;
+    let token = app.login(&mut alice).await;
+    // sealed for Alice and Bob
+    let env = app.compose(&mut alice, &[&bob], &[]).envelope;
+    // listed for Alice and Carol: every recipient is listed, Bob's entry names no listed recipient
+    let mut swapped = env.clone();
+    swapped.header.recipients[0] = der::asn1::OctetString::new(carol.keys.user_id).unwrap();
+    app.submit(&swapped, &token)
+        .await
+        .expect(400, ApiErrorReason::Rejected);
+    // a listed recipient without an entry
+    let mut extra = env.clone();
+    extra
+        .header
+        .recipients
+        .push(der::asn1::OctetString::new(carol.keys.user_id).unwrap());
+    app.submit(&extra, &token)
+        .await
+        .expect(400, ApiErrorReason::Rejected);
+    // the matching envelope is accepted
+    app.submit(&env, &token).await.ok::<SubmitMessageResponse>();
+}
+
+#[tokio::test]
 async fn submit_to_an_unlisted_recipient_is_404_recipient_unknown_naming_them() {
     let Some(mut app) = app().await else {
         return;

@@ -73,6 +73,7 @@ pub async fn upload_certificates(
             .as_bytes()
             .to_vec(),
     ];
+    let ski_enc = pair.cert_enc.ski()?;
     let record = UserRecord {
         cert_sig: pair.cert_sig,
         cert_enc: pair.cert_enc,
@@ -82,7 +83,7 @@ pub async fn upload_certificates(
     if store::is_serial_revoked(&mut *tx, &serials).await? {
         return Err(Fail::certificate_revoked());
     }
-    if !store::insert_user(&mut *tx, &user_id, &record, &serials).await? {
+    if !store::insert_user(&mut *tx, &user_id, &record, &serials, &ski_enc).await? {
         let existing = store::get_user_row(&mut *tx, &user_id)
             .await?
             .ok_or_else(Fail::unknown_status)?;

@@ -250,6 +250,7 @@ Based on:
 - Authenticating every user before accepting a submission, issuing fresh nonces and session tokens, and refusing
   requests without a valid token ([5.5](#55-authentication));
 - Rejecting a second submission of a `messageId` within `T_dup` ([5.7](#57-sending-protocol));
+- Rejecting a submission whose recipient key entries do not match `recipients` ([5.7](#57-sending-protocol));
 - Exposing the TLS endpoint the client knows in advance ([5.5](#55-authentication));
 - Time ([5.1.1](#511-time));
 - Non-disclosure of messages metadata to third-parties and non-recipients.
@@ -991,26 +992,32 @@ client then takes exactly one certificate with keyUsage `digitalSignature` (`Cer
 
 ### 5.3.1 Proof of possession
 
-The user has to prove that they really know the private key for `PK_enc`. The CA plays the sender on its own token and
-wraps a random challenge to `PK_enc`; only the holder of `SK_enc` can
-unwrap it. Expect `v` equal to the challenge; otherwise registration stops.
+The user has to prove that they really know the private key for `PK_enc`. The proof is indirect (RFC 4211, section
+4.3): the CA issues `Cert_enc` first ([5.3.2](#532-initialization)), encrypts a random challenge to it as an
+`EnvelopedData`, and only the holder of `SK_enc` can decrypt it. Expect `v` equal to the challenge; otherwise
+registration stops and both certificates are discarded, reaching neither the token nor the directory.
 
 ```
-1. CA:  (e, E) = GenerateEphemeral();  challenge = Random(32); h = ImportCEK(challenge)         
-		si = DER(SharedInfo{entityUInfo: Random(64)})
-        w  = WrapCEK(DeriveKEK(e, PK_enc, si, wrap), h)
-          
-2. User:   v  = Token.UnwrapCEK(Token.DeriveKEK(SK_enc, E, si, unwrap), w)
+1. CA:   challenge = Random(32)
+         env = EnvelopedData(recipients = {Cert_enc}, content = challenge)
 
-3. CA: POP passes iff v = challenge
+2. User: v = decrypt(env) with SK_enc
+
+3. CA:   POP passes iff v = challenge
 ```
 
-The `(e, E)` is an ephemeral key pair ([5.2.4](#524-generate-new-ephemeral-key-generateephemeral)) on the CA token,
-playing the sender. The `challenge` is 32 random bytes, imported as `h` so the CA token can wrap it. The `si` is a
-`SharedInfo` ([5.9](#59-key-derivation)) with a fresh UKM. The `w` is the challenge wrapped with the KEK from `DH(e,
-PK_enc)` on the CA token. The `v` is what the user token unwraps with the KEK from `DH(SK_enc, E)`. The two KEKs are
-equal, and so `v = challenge`, only if `SK_enc` matches `PK_enc`. Afterwards `e`, `E`, `h`, and both KEKs are destroyed
-on their tokens.
+The `env` is an `EnvelopedData` ([5.6.2](#562-envelopeddata)) built exactly as for a message, with one recipient,
+except that `encryptedContentInfo.contentType` is `id-data` and the content is the 32-byte `challenge` instead of a
+`SignedData`. The CA plays the sender on its own token ([5.7](#57-sending-protocol)): `GenerateEphemeral`
+([5.2.4](#524-generate-new-ephemeral-key-generateephemeral)), `DeriveKEK(e, PK_enc, si, wrap)`
+([5.2.9](#529-derive-key-encryption-key-derivekekhprivate-point-sharedinfo-role)) with a fresh UKM in `si`, `ImportCEK`
+and `WrapCEK` of a random CEK ([5.2.11](#5211-import-content-encryption-key-importcekcek),
+[5.2.12](#5212-wrap-content-encryption-key-wrapcekhkek-hcek)), and the challenge encrypted under the CEK. The user side
+is the receiving protocol ([5.8](#58-receiving-protocol), checks 1–3 of [5.8.1](#581-verification-order)): the user
+token derives the KEK from `DH(SK_enc, E)` and unwraps the CEK. The two KEKs are equal, and so `v = challenge`, only if
+`SK_enc` matches `PK_enc`. Afterwards `e`, the CEK and both KEKs are destroyed on their tokens. A certificate that
+failed POP is never listed, and a certificate is valid only while listed ([4.6](#46-certificate-management)), so no
+revocation is needed.
 
 ```mermaid
 sequenceDiagram
@@ -1018,15 +1025,18 @@ sequenceDiagram
     actor User
     actor CA
     participant TCA as CA token
-    CA ->> TCA: GenerateEphemeral, ImportCEK(challenge),<br/> DeriveKEK(e, PK_enc, si, wrap), WrapCEK
-    TCA -->> CA: E, w, si
-    CA ->> User: E,w,si
-    User ->> TU: DeriveKEK(SK_enc, E, si, unwrap), UnwrapCEK(w)
-    TU -->> User: v
+    CA ->> TCA: GenerateEphemeral, DeriveKEK(e, PK_enc, si, wrap),<br/>ImportCEK(cek), WrapCEK
+    TCA -->> CA: E, encryptedKey
+    CA ->> CA: env = EnvelopedData(Cert_enc, Kalyna-CFB-encrypt(cek, iv, challenge))
+    CA ->> User: env
+    User ->> TU: DeriveKEK(SK_enc, E, si, unwrap), UnwrapCEK(encryptedKey)
+    TU -->> User: CEK
+    User ->> User: v = Kalyna-CFB-decrypt(CEK, iv, encryptedContent)
     User -->> CA: v
-    User ->> TU: Destroy KEK, v
+    User ->> TU: Destroy KEK
+    User ->> User: Wipe CEK, v
     CA ->> CA: POP passes iff v = challenge
-    CA ->> TCA: Destroy e, E, h, KEK
+    CA ->> TCA: Destroy e, E, CEK, KEK
 ```
 
 ### 5.3.2 Initialization
@@ -1044,11 +1054,12 @@ steps:
    SubjectPublicKeyInfo, createdAt GeneralizedTime}`, where the `context` is `"MAIL-ENCKEY-v1"` (to separate this
    signature from every other signature made with `SK_sig`), and the `encKey` is the SPKI of `SK_enc`. Then, the user
    token signs `H(DER(EncKeyBinding))` with `Sign`. After this step, the encryption key is bound to the signing key.
-3. Then, the CA and the User execute the POP protocol ([5.3.1](#531-proof-of-possession)).
+3. Then, the CA issues `Cert_sig` and `Cert_enc` ([4.2](#42-certificate-profile)) by signing each `tbsCertificate`
+   with the CA key.
+4. Then, the CA and the User execute the POP protocol ([5.3.1](#531-proof-of-possession)) with `Cert_enc`.
 
-Finally, the CA issues `Cert_sig` and `Cert_enc` ([4.2](#42-certificate-profile)) by signing each `tbsCertificate` with
-the CA key, stores them on the user token
-([5.2.14](#5214-save-certificate-after-it-was-issued-storecertificateusage-cert)), and hands them to the server, which
+Finally, the CA stores both certificates on the user token
+([5.2.14](#5214-save-certificate-after-it-was-issued-storecertificateusage-cert)) and hands them to the server, which
 adds them to the directory ([4.6](#46-certificate-management)).
 
 ```mermaid
@@ -1069,10 +1080,10 @@ sequenceDiagram
     CA ->> TU: Sign(H(CertificationRequestInfo)),<br/>Sign(H(EncKeyBinding))
     TU -->> CA: Sig_CRI, Sig_EKB
     CA ->> CA: Verify Sig_CRI and Sig_EKB
-    Note over U, CA: Run POP
     CA ->> CA: Build TBSCert_sig and TBSCert_enc
     CA ->> TCA: Sign(H(TBSCert_sig)) for Cert_sig and<br/>Sign(H(TBSCert_enc)) for Cert_enc
     TCA -->> CA: Cert_sig, Cert_enc
+    Note over U, CA: Run POP with Cert_enc
     CA ->> TU: StoreCertificate(Cert_sig),<br/>StoreCertificate(Cert_enc)
     CA ->> S: Save Cert_sig, Cert_enc
 ```
@@ -1697,6 +1708,12 @@ under a new id. A rejected duplicate from a different authenticated user than th
 event and MUST be logged. The same submission repeated by the original submitter (a retry) is answered `Accepted`
 without storing a second copy.
 
+The server MUST check on submission that `recipientEncryptedKeys` ([RecipientEncryptedKeys](#recipientencryptedkeys))
+and `OuterHeader.recipients` name the same users: exactly one entry per listed `UserID`, whose `rid` is the `rKeyId`
+with the SKI ([4.3](#43-subject-key-identifier-ski)) of that user's `Cert_enc` in the directory, and no other entry.
+A mismatch is a malformed submission and is rejected. Recipients therefore
+need no check of their own beyond their own entry (check 2, [5.8.1](#581-verification-order)).
+
 Blobs have no lifetime of their own. The client submits `OuterEnvelope` first; the server records the `blobIds` it
 declares ([5.6.1](#561-outerenvelope)) and accepts a blob upload only for one of those ids and only while the message
 exists. The server lists a message to its recipients only once every declared blob has been uploaded, at once when
@@ -1758,9 +1775,9 @@ sequenceDiagram
 | 3  | `DeriveKEK` ([5.2.9](#529-derive-key-encryption-key-derivekekhprivate-point-sharedinfo-role)) + `UnwrapCEK` ([5.2.13](#5213-unwrap-content-encryption-key-unwrapcekhkek-wrapped)) succeed (wrap check value) | REJECTED                                                           |
 | 4  | Decrypted content is a well-formed `SignedData`                                                                                                                                                              | REJECTED                                                           |
 | 5  | `Cert_sig` in SignedData passes path validation to the pinned CA ([4.5](#45-ca))                                                                                                                             | INVALID                                                            |
-| 6  | Signature valid; `messageDigest` matches `eContent`                                                                                                                                                          | INVALID                                                            |
+| 6  | Signature valid under the public key of the carried `Cert_sig`, whose SKI equals `SignerInfo.sid`; `messageDigest` matches `eContent`                                                                        | INVALID                                                            |
 | 7  | `Payload.from` = `UserID` of `Cert_sig` ([4.4](#44-userid))                                                                                                                                                  | INVALID                                                            |
-| 8  | `Payload.version`, `suiteId`, `messageId` = outer values ([5.6.1](#561-outerenvelope)); `to ∪ {from}` = outer `recipients`;    attachment `blobId`s in index order = outer `blobIds`                         | INVALID                                                            |
+| 8  | `Payload.version`, `suiteId`, `messageId` = outer values ([5.6.1](#561-outerenvelope)); `date` = `signingTime`; `to ∪ {from}` = outer `recipients`; `blobId`s in index order = outer `blobIds`               | INVALID                                                            |
 | 9  | Own `UserID` in outer `recipients`                                                                                                                                                                           | INVALID                                                            |
 | 10 | `Payload.date` in [now − TTL − skew, now + skew] ([5.12.1](#5121-sizes-and-times))                                                                                                                           | INVALID                                                            |
 | 11 | Sender's `Cert_sig` is in the directory ([4.6](#46-certificate-management)) (lookup no older than `T_dir`, [5.12.1](#5121-sizes-and-times))                                                                  | SENDER_REVOKED (or UNKNOWN_STATUS if the directory is unreachable) |
@@ -1780,7 +1797,7 @@ sender and the recipient side.
 
 Using the private key `d` of one side and the public key `P` of another side we compute a shared secret `K = d·h·P`,
 where `h` is a cofactor (4 for the m = 257 curve). Taking `Z` as the x-coordinate of `K` and `ZZ` as `Z` serialized
-in exactly ⌈m/8⌉ = 33 bytes (byte order TBD, [5.12.6](#5126-byte-layouts)), we put a 256-bit key encryption key
+in exactly ⌈m/8⌉ = 33 bytes (big-endian, [5.12.6](#5126-byte-layouts)), we put a 256-bit key encryption key
 `KEK = Kupyna-256(ZZ ‖ 00 00 00 01 ‖ DER(SharedInfo))` where `00 00 00 01` is the KDF counter.
 
 The `SharedInfo` adds context to the KDF input:
@@ -1868,7 +1885,7 @@ REJECTED ([5.8.1](#581-verification-order)), the recipient is not sent to, or th
 | Signature on the wire                   | 64 B, `r` LE ‖ `s` LE   |
 | Digest to field element                 | little-endian, 256 bits |
 | Compressed public point (m = 257)       | 33 B, little-endian     |
-| `ZZ` (KDF input, x-coordinate of `K`)   | 33 B, byte order TBD    |
+| `ZZ` (KDF input, x-coordinate of `K`)   | 33 B, big-endian        |
 | SKI, UserID                             | 32 B                    |
 | `messageId`, `blobId`                   | 16 B                    |
 | Certificate `serialNumber`              | 128-bit random          |
@@ -1916,29 +1933,30 @@ REJECTED ([5.8.1](#581-verification-order)), the recipient is not sent to, or th
 
 ### 5.12.4 Fixed field values
 
-| Field                                                            | Value                                                                                   |
-|------------------------------------------------------------------|-----------------------------------------------------------------------------------------|
-| `OuterHeader.version`, `Payload.version`                         | 1                                                                                       |
-| `OuterHeader.suiteId`, `Payload.suiteId`                         | 1                                                                                       |
-| `EnvelopedData.version`                                          | 2                                                                                       |
-| `KeyAgreeRecipientInfo.version`                                  | 3                                                                                       |
-| `SignedData.version`                                             | 3                                                                                       |
-| `SignerInfo.version`                                             | 3                                                                                       |
-| Certificate `version`                                            | v3                                                                                      |
-| CRL `version`                                                    | v2                                                                                      |
-| `basicConstraints`                                               | users: `cA = FALSE`; CA: `cA = TRUE, pathLen = 0`                                       |
-| `keyUsage`                                                       | `Cert_sig`: `digitalSignature`; `Cert_enc`: `keyAgreement`; CA: `keyCertSign, cRLSign`  |
-| `DSTU4145Params`                                                 | `namedCurve` only, no `dke`                                                             |
-| `AlgorithmIdentifier.parameters` for signature, KDF scheme, wrap | `NULL`                                                                                  |
-| `Dstu7624Parameters`                                             | `{ iv = 32 random bytes }`; `q` is not encoded, fixed at 256 by Order No. 687           |
-| `SharedInfo.keyInfo`                                             | `{ id-dstu7624-wrap, NULL }`                                                            |
-| `SharedInfo.suppPubInfo`                                         | `00 00 01 00` (256 bits)                                                                |
-| KDF counter                                                      | `00 00 00 01`                                                                           |
-| `DER(SharedInfo)` length                                         | 95 B with UKM, 27 B without                                                             |
-| `IV1` (`Dstu7624Wrap` outer IV, Order No. 687 item 15)           | `6973271D6E611D06616715046C65504C2020004F6D68011F65610C0C73734714` (hex, as serialized) |
-| Cofactor `h` (m = 257 curve)                                     | 4                                                                                       |
-| `EC_PARAMS` (DER of the curve OID)                               | `06 0E 2A 86 24 02 01 01 01 01 03 06 01 01 02 06`                                       |
-| Server TLS                                                       | TLS 1.3 only (RFC 9846); ECDSA P-384 end-entity certificate pinned in the app; no 0-RTT |
+| Field                                                         | Value                                                                                   |
+|---------------------------------------------------------------|-----------------------------------------------------------------------------------------|
+| `OuterHeader.version`, `Payload.version`                      | 1                                                                                       |
+| `OuterHeader.suiteId`, `Payload.suiteId`                      | 1                                                                                       |
+| `EnvelopedData.version`                                       | 2                                                                                       |
+| `KeyAgreeRecipientInfo.version`                               | 3                                                                                       |
+| `SignedData.version`                                          | 3                                                                                       |
+| `SignerInfo.version`                                          | 3                                                                                       |
+| Certificate `version`                                         | v3                                                                                      |
+| CRL `version`                                                 | v2                                                                                      |
+| `basicConstraints`                                            | users: `cA = FALSE`; CA: `cA = TRUE, pathLen = 0`                                       |
+| `keyUsage`                                                    | `Cert_sig`: `digitalSignature`; `Cert_enc`: `keyAgreement`; CA: `keyCertSign, cRLSign`  |
+| `DSTU4145Params`                                              | `namedCurve` only, no `dke`                                                             |
+| `AlgorithmIdentifier.parameters` for signature and digest     | absent (Order No. 1236/5/453: signed data 1.11, 4.3.5; certificate 3.6)                 |
+| `AlgorithmIdentifier.parameters` for `originatorKey` and wrap | `NULL` (Order No. 687)                                                                  |
+| `Dstu7624Parameters`                                          | `{ iv = 32 random bytes }`; `q` is not encoded, fixed at 256 by Order No. 687           |
+| `SharedInfo.keyInfo`                                          | `{ id-dstu7624-wrap, NULL }`                                                            |
+| `SharedInfo.suppPubInfo`                                      | `00 00 01 00` (256 bits)                                                                |
+| KDF counter                                                   | `00 00 00 01`                                                                           |
+| `DER(SharedInfo)` length                                      | 95 B with UKM, 27 B without                                                             |
+| `IV1` (`Dstu7624Wrap` outer IV, Order No. 687 item 15)        | `6973271D6E611D06616715046C65504C2020004F6D68011F65610C0C73734714` (hex, as serialized) |
+| Cofactor `h` (m = 257 curve)                                  | 4                                                                                       |
+| `EC_PARAMS` (DER of the curve OID)                            | `06 0E 2A 86 24 02 01 01 01 01 03 06 01 01 02 06`                                       |
+| Server TLS                                                    | TLS 1.3 only (RFC 9846); ECDSA P-384 end-entity certificate pinned in the app; no 0-RTT |
 
 ### 5.12.5 PKCS #11 constants (sisp11 v1.12, `pkcs11t-ua.h`)
 
@@ -1960,7 +1978,7 @@ offsets from the `*_VENDOR_DEFINED` base `0x80000000`.
 The signature algorithm OID `1.2.804.2.1.1.1.1.3.6.1.1` ([5.12.2](#5122-object-identifiers)) is registered as the
 Little-Endian encoding format of DSTU 4145 (Requirements for the structure of OIDs, Minjust/SSSCIP Order No. 1236/5/453
 with the 2017 amendments). Therefore, every field element, point and signature value in this document is serialized the
-least significant byte first.
+least significant byte first, with one exception: `ZZ` in the KDF input (below).
 
 #### Curve point
 
@@ -2002,7 +2020,10 @@ plain byte string: `messageDigest`, `blobHash`, SKI and UserID are compared byte
 
 #### ZZ in KDF input
 
-The byte order of `ZZ` in the KDF input ([5.9](#59-key-derivation)) is TBD.
+`ZZ` in the KDF input ([5.9](#59-key-derivation)) is the one big-endian value of this document: the 33 bytes of the
+x-coordinate most significant first, as the UAPKI library hashes it. The token's `CKD_KUPYNA256_KDF`
+([5.2.9](#529-derive-key-encryption-key-derivekekhprivate-point-sharedinfo-role)) is expected to agree; to be confirmed
+on the token.
 
 # 6. Assumptions and known problems
 

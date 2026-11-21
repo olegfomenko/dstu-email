@@ -12,6 +12,7 @@ use crate::cert::Certificate;
 use crate::cms::SignedData;
 use crate::error::{require, Error, Result};
 use crate::keys::{self, MessageId, UserId};
+use crate::oid;
 use crate::outer::OuterEnvelope;
 use crate::payload::{AttachmentRef, Payload};
 use crate::time::{UnixSeconds, SKEW_SECS, TTL_SECS};
@@ -73,9 +74,10 @@ fn open_signed(
 ) -> Result<(OuterEnvelope, SignedData)> {
     let envelope = OuterEnvelope::from_der(envelope_der)?;
     envelope.header.check()?;
-    let signed_der = envelope
-        .enveloped_data()?
-        .open(backend, curve, &me.enc_key)?;
+    let signed_der =
+        envelope
+            .enveloped_data()?
+            .open(backend, curve, &me.enc_key, oid::ID_SIGNED_DATA)?;
     Ok((envelope, SignedData::from_der(&signed_der)?))
 }
 

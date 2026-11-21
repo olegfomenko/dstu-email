@@ -134,7 +134,7 @@ fn shared_info_der_has_the_lengths_of_5_12_4() {
 fn algorithm_identifiers_encode_as_the_spec_says() {
     assert_eq!(
         hex::encode(algs::signature().to_der().unwrap()),
-        "3010060c2a86240201010101030601010500"
+        "300e060c2a8624020101010103060101"
     );
     let pk = hex::encode(algs::public_key().unwrap().to_der().unwrap());
     assert!(
@@ -369,7 +369,16 @@ fn send(sender: &mut User, recipients: &[&User], body: &str) -> Sent {
     let cek = drbg::random_array().unwrap();
     let iv = drbg::random_array().unwrap();
     let ukm = drbg::random_array().unwrap();
-    let ed = EnvelopedData::seal(&mut sender.backend, &recips, &sd_der, &cek, &iv, &ukm).unwrap();
+    let ed = EnvelopedData::seal(
+        &mut sender.backend,
+        &recips,
+        protocol::oid::ID_SIGNED_DATA,
+        &sd_der,
+        &cek,
+        &iv,
+        &ukm,
+    )
+    .unwrap();
 
     to.push(sender.user_id);
     let env = OuterEnvelope::new(OuterHeader::new(&message_id, &to, &[]).unwrap(), &ed).unwrap();
@@ -383,7 +392,12 @@ fn receive(me: &mut User, ca: &Certificate, envelope_der: &[u8]) -> protocol::Re
     let mut curve = Curve257::new().unwrap();
     let env = OuterEnvelope::from_der(envelope_der)?;
     let ed = env.enveloped_data()?;
-    let sd_der = ed.open(&mut me.backend, &curve, &me.enc_key)?;
+    let sd_der = ed.open(
+        &mut me.backend,
+        &curve,
+        &me.enc_key,
+        protocol::oid::ID_SIGNED_DATA,
+    )?;
     let sd = SignedData::from_der(&sd_der)?;
     let v = sd.verify(&mut curve, ca, NOW)?;
     let checked = v.payload.check()?;
@@ -444,7 +458,14 @@ fn tampering_with_the_envelope_is_detected() {
         .to_vec();
     ct[10] ^= 1;
     ed.encrypted_content_info.encrypted_content = Some(der::asn1::OctetString::new(ct).unwrap());
-    let sd_der = ed.open(&mut bob.backend, &curve, &bob.enc_key).unwrap();
+    let sd_der = ed
+        .open(
+            &mut bob.backend,
+            &curve,
+            &bob.enc_key,
+            protocol::oid::ID_SIGNED_DATA,
+        )
+        .unwrap();
     let outcome = SignedData::from_der(&sd_der)
         .map_err(Error::from)
         .and_then(|sd| sd.verify(&mut Curve257::new().unwrap(), &ca.cert, NOW));
@@ -463,7 +484,14 @@ fn tampering_with_the_envelope_is_detected() {
     let mut infos = der::asn1::SetOfVec::new();
     infos.insert(RecipientInfo::Kari(kari)).unwrap();
     ed.recipient_infos = infos;
-    assert!(ed.open(&mut bob.backend, &curve, &bob.enc_key).is_err());
+    assert!(ed
+        .open(
+            &mut bob.backend,
+            &curve,
+            &bob.enc_key,
+            protocol::oid::ID_SIGNED_DATA
+        )
+        .is_err());
 
     // two senders are told apart by the certificate carried in SignedData
     let mut carol = enroll(&mut ca, "Carol");
@@ -516,7 +544,14 @@ fn payload_header_mismatch_is_detected() {
     env.header.recipients.pop(); // drop the sender from recipients
     let mut curve = Curve257::new().unwrap();
     let ed = env.enveloped_data().unwrap();
-    let sd_der = ed.open(&mut bob.backend, &curve, &bob.enc_key).unwrap();
+    let sd_der = ed
+        .open(
+            &mut bob.backend,
+            &curve,
+            &bob.enc_key,
+            protocol::oid::ID_SIGNED_DATA,
+        )
+        .unwrap();
     let sd = SignedData::from_der(&sd_der).unwrap();
     let v = sd.verify(&mut curve, &ca.cert, NOW).unwrap();
     let checked = v.payload.check().unwrap();
@@ -640,7 +675,12 @@ fn our_cms_and_certificate_encodings_are_read_by_rustcrypto_identically() {
     let sd_der = env
         .enveloped_data()
         .unwrap()
-        .open(&mut bob.backend, &curve, &bob.enc_key)
+        .open(
+            &mut bob.backend,
+            &curve,
+            &bob.enc_key,
+            protocol::oid::ID_SIGNED_DATA,
+        )
         .unwrap();
     let sd = cms::signed_data::SignedData::from_der(&sd_der).unwrap();
     assert_eq!(sd.to_der().unwrap(), sd_der);

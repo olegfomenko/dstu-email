@@ -4,7 +4,7 @@
 //! exchange of in-memory values.
 
 use crypto::backend::{KeyBackend, KeyUsage};
-use crypto::{point, random, KeyId, WrappedCEK};
+use crypto::{point, random, KeyId};
 use der::asn1::GeneralizedTime;
 use der::Encode;
 use uapkic::dstu4145::{CompressedPoint, Curve257, Signature};
@@ -12,12 +12,13 @@ use uapkic::hash;
 
 use crate::auth::{EncKeyBinding, ENC_KEY_BINDING_CONTEXT};
 use crate::cert::{self, Certificate, Kind, Request, TbsCertificate, UserSubject};
+use crate::cms::EnvelopedData;
 use crate::csr::CertificationRequest;
+use crate::envelope::Recipient;
 use crate::error::{require, Result};
-use crate::kdf::{SharedInfo, UKM_LEN};
 use crate::keys::{self, UserId};
-use crate::sig;
 use crate::time::UnixSeconds;
+use crate::{oid, sig};
 
 /// The user's two key pairs after `GenerateKeyPair(sig)` and `GenerateKeyPair(enc)` (5.3.2), and
 /// the UserID they define (4.4).
@@ -63,31 +64,19 @@ impl UserKeys {
         Ok((binding, signature))
     }
 
-    /// 5.3.1 step 2: `v = UnwrapCEK(DeriveKEK(SK_enc, E, si, unwrap), w)`.
+    /// 5.3.1 step 2: `v = decrypt(env)` with `SK_enc`. The envelope goes through checks 1 to 3 of
+    /// 5.8.1 as a message would, with `id-data` as its content type.
     pub fn answer_pop(
         &self,
         backend: &mut dyn KeyBackend,
         curve: &Curve257,
-        challenge: &PopChallenge,
+        envelope: &EnvelopedData,
     ) -> Result<[u8; 32]> {
-        point::validate(curve, &challenge.originator)?;
-        let shared_info = SharedInfo::der(Some(&challenge.ukm))?;
-        Ok(backend.unwrap_cek(
-            &self.enc_key,
-            &challenge.originator,
-            &shared_info,
-            &challenge.wrapped,
-        )?)
+        let v = envelope.open(backend, curve, &self.enc_key, oid::ID_DATA)?;
+        v.as_slice()
+            .try_into()
+            .map_err(|_| crate::Error::Profile("challenge length"))
     }
-}
-
-/// What the CA hands the user in the proof of possession (5.3.1): the ephemeral point `E`, the UKM
-/// of `si`, and the wrapped challenge `w`.
-#[derive(Debug, Clone)]
-pub struct PopChallenge {
-    pub originator: CompressedPoint,
-    pub ukm: [u8; UKM_LEN],
-    pub wrapped: WrappedCEK,
 }
 
 /// The CA's side of the proof of possession: the challenge it expects back.
@@ -96,23 +85,27 @@ pub struct Pop {
 }
 
 impl Pop {
-    /// 5.3.1 step 1: a random challenge wrapped for `pk_enc`, which must have passed validation.
+    /// 5.3.1 step 1: a random challenge sealed for the freshly issued `cert_enc` as an
+    /// `EnvelopedData` of `id-data`, built as for a message (5.7). Returns the envelope to hand to
+    /// the user.
     pub fn start(
         backend: &mut dyn KeyBackend,
-        pk_enc: &CompressedPoint,
-    ) -> Result<(Pop, PopChallenge)> {
+        cert_enc: &Certificate,
+    ) -> Result<(Pop, EnvelopedData)> {
         let challenge: [u8; 32] = random::combined_array(backend)?;
-        let ukm: [u8; UKM_LEN] = random::combined_array(backend)?;
-        let shared_info = SharedInfo::der(Some(&ukm))?;
-        let (originator, wrapped) = backend.wrap_cek(&[*pk_enc], &shared_info, &challenge)?;
-        Ok((
-            Pop { challenge },
-            PopChallenge {
-                originator,
-                ukm,
-                wrapped: wrapped[0],
-            },
-        ))
+        let cek: [u8; 32] = random::combined_array(backend)?;
+        let iv: [u8; 32] = random::combined_array(backend)?;
+        let ukm = random::combined_array(backend)?;
+        let envelope = EnvelopedData::seal(
+            backend,
+            &[Recipient::of(cert_enc)?],
+            oid::ID_DATA,
+            &challenge,
+            &cek,
+            &iv,
+            &ukm,
+        )?;
+        Ok((Pop { challenge }, envelope))
     }
 
     /// 5.3.1 step 3: `v = challenge`, compared in constant time.

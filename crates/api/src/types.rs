@@ -10,6 +10,7 @@ pub use x509_cert::crl::CertificateList;
 
 use protocol::auth::SessionToken;
 use protocol::cert::Certificate;
+pub use protocol::cms::EnvelopedData;
 use protocol::keys::{self, BlobId, MessageId, UserId};
 pub use protocol::outer::OuterEnvelope;
 use protocol::time::UnixSeconds;
@@ -167,11 +168,15 @@ pub struct UserCertificates {
 pub type SubmitMessageRequest = OuterEnvelope;
 
 /// The field rules of *Submit message* the server checks before anything else: `version`,
-/// `suiteId`, the content type, `recipients` (1 to 64, no repeats) and `blobIds` (at most 32, no
-/// repeats).
-pub fn check_submit_message(envelope: &OuterEnvelope) -> Result<protocol::outer::Checked> {
+/// `suiteId`, the content type, one well-formed `EnvelopedData` of a `SignedData` (check 1 of
+/// 5.8.1), `recipients` (1 to 64, no repeats) and `blobIds` (at most 32, no repeats). Returns the
+/// decoded envelope with the header values.
+pub fn check_submit_message(
+    envelope: &OuterEnvelope,
+) -> Result<(protocol::outer::Checked, EnvelopedData)> {
     let checked = envelope.header.check()?;
-    envelope.enveloped_data()?;
+    let enveloped = envelope.enveloped_data()?;
+    enveloped.check(protocol::oid::ID_SIGNED_DATA)?;
     rule(
         checked.recipients.len() <= limits::MAX_RECIPIENTS,
         "recipients count",
@@ -182,7 +187,7 @@ pub fn check_submit_message(envelope: &OuterEnvelope) -> Result<protocol::outer:
     )?;
     no_repeats(&envelope.header.recipients, "recipients repeated")?;
     no_repeats(&envelope.header.blob_ids, "blobIds repeated")?;
-    Ok(checked)
+    Ok((checked, enveloped))
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Sequence)]
