@@ -12,6 +12,9 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
+/** Outlives the windows, for closing an identity after its window. */
+private val CLOSING = CoroutineScope(Dispatchers.IO)
+
 /** The message being written; kept while the user moves between tabs. */
 class Draft {
     val to = mutableStateListOf<String>()
@@ -44,6 +47,9 @@ class UserModel(private val scope: CoroutineScope) {
         private set
     var syncing: Boolean by mutableStateOf(false)
         private set
+    /** When the last mail check succeeded, in epoch seconds. */
+    var checkedAt: Long? by mutableStateOf(null)
+        private set
 
     /** One call into a service at a time; the service is not thread-safe. */
     private val calls = Mutex()
@@ -67,6 +73,7 @@ class UserModel(private val scope: CoroutineScope) {
 
     /** Shows `s`'s messages and contacts if it is the open service, or `adopt`s it as that. */
     private suspend fun refresh(s: UserService, adopt: Boolean = false) {
+        s.deleteExpired()
         val list = s.messages()
         withContext(Dispatchers.Main) {
             if (!adopt && service !== s) return@withContext
@@ -81,14 +88,37 @@ class UserModel(private val scope: CoroutineScope) {
     /** A new identity from the CA's identity file and its passphrase, kept in `dir`; it opens at once. */
     fun importIdentity(file: File, dir: File, passphrase: String) = work("Import") {
         val s = UserService.importIdentity(dir, file, passphrase)
-        refresh(s, adopt = true)
+        adopt(s)
         "Imported ${s.displayName} into ${dir.absolutePath}"
     }
 
     /** The identity in `dir`, opened with its passphrase. */
     fun open(dir: File, passphrase: String) = work("Open") {
-        refresh(UserService.open(dir, passphrase), adopt = true)
+        adopt(UserService.open(dir, passphrase))
         null
+    }
+
+    /** Makes `s` the open identity; it is closed if that fails, as when the window went meanwhile. */
+    private suspend fun adopt(s: UserService) {
+        try {
+            refresh(s, adopt = true)
+        } catch (e: Throwable) {
+            s.close()
+            throw e
+        }
+    }
+
+    /**
+     * The window is gone, and with it [scope]: the identity closes, releasing its key store, once
+     * the call in flight, if any, has finished.
+     */
+    fun dispose() {
+        CLOSING.launch {
+            calls.withLock {
+                service?.close()
+                service = null
+            }
+        }
     }
 
     /** Closes the identity once no action runs; a mail check in flight finishes first. */
@@ -101,6 +131,7 @@ class UserModel(private val scope: CoroutineScope) {
         draft.clear()
         message = null
         lastSyncError = null
+        checkedAt = null
         scope.launch { calls.withLock { withContext(Dispatchers.IO) { s.close() } } }
     }
 
@@ -113,9 +144,16 @@ class UserModel(private val scope: CoroutineScope) {
             try {
                 val r = calls.withLock {
                     if (service !== s) return@withLock null
-                    withContext(Dispatchers.IO) { s.sync().also { if (it.received > 0) refresh(s) } }
+                    withContext(Dispatchers.IO) {
+                        // expired messages go even while the server is unreachable
+                        val expired = s.deleteExpired()
+                        val r = runCatching { s.sync() }
+                        if (expired > 0 || (r.getOrNull()?.received ?: 0) > 0) refresh(s)
+                        r.getOrThrow()
+                    }
                 } ?: return@launch
                 lastSyncError = null
+                checkedAt = java.time.Instant.now().epochSecond
                 val text = listOfNotNull(
                     "${r.received} new message(s)".takeIf { r.received > 0 },
                     "${r.failed.size} rejected: ${r.failed.joinToString("; ")}".takeIf { r.failed.isNotEmpty() },
@@ -147,6 +185,21 @@ class UserModel(private val scope: CoroutineScope) {
             val check = runCatching { s.sync() }
             refresh(s)
             check.fold({ "Sent" }, { "Sent; checking mail failed: ${it.message}" })
+        }
+    }
+
+    /** Marks `m` read on screen at once and on disk off the UI thread. */
+    fun markRead(m: StoredMessage) {
+        val s = service ?: return
+        if (m.read) return
+        val i = messages.indexOfFirst { it.id == m.id }
+        if (i >= 0) messages[i] = m.copy(read = true)
+        scope.launch {
+            try {
+                calls.withLock { withContext(Dispatchers.IO) { if (service === s) s.markRead(m) } }
+            } catch (e: Exception) {
+                message = "Marking as read failed: ${e.message ?: e.toString()}"
+            }
         }
     }
 

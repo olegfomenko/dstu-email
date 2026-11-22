@@ -112,6 +112,8 @@ data class StoredMessage(
     val subject: String,
     val body: String,
     val attachments: List<StoredAttachment>,
+    /** Opened by the user; the user's own messages are read from the start. */
+    val read: Boolean = false,
 )
 
 /** Writes the file whole, replacing it atomically. */

@@ -38,6 +38,9 @@ private const val MAX_CLOCK_OFFSET = 3600L
 /** OuterHeader.blobIds holds at most 32 (transport rule 9). */
 private const val MAX_ATTACHMENTS = 32
 
+/** TTL of 5.12.1: the server deletes a message this long after its date, and so does the app (R7). */
+const val TTL_SECONDS = 24 * 3600L
+
 /** Mailbox pages one sync reads at most (100 entries each). */
 private const val MAX_PAGES = 100
 
@@ -161,9 +164,9 @@ class UserService private constructor(val dir: File, private val store: KeyStore
         return decodeLookup(body, ids, caRoot, now())
     }
 
-    /** Adds the user `userId` once the directory lists a valid pair for them. */
+    /** Adds the user `userId`, pasted with or without spaces, once the directory lists a valid pair. */
     fun addContact(userId: String): Contact {
-        val id = userId.trim()
+        val id = userId.filter { !it.isWhitespace() }
         require(id != profile.userId) { "that is your own UserID" }
         val pair = lookup(listOf(id)).singleOrNull()
             ?: error("$id is not listed on the server: not uploaded yet, revoked, expired, or issued by another CA")
@@ -293,7 +296,24 @@ class UserService private constructor(val dir: File, private val store: KeyStore
             subject = m.subject,
             body = m.body,
             attachments = attachments,
+            read = userIdText(m.sender) == profile.userId,
         ).save(messageFile(m.messageId))
+    }
+
+    /** Records that the user opened `m`, unless it was deleted meanwhile. */
+    fun markRead(m: StoredMessage) {
+        val file = File(messagesDir, "${m.id}.json")
+        if (file.exists()) m.copy(read = true).save(file)
+    }
+
+    /** R7: local copies go once the TTL of their date passed, with their attachments; returns how many. */
+    fun deleteExpired(): Int {
+        val old = messages().filter { it.date + TTL_SECONDS <= now().toLong() }
+        for (m in old) {
+            if (!File(messagesDir, "${m.id}.json").delete()) throw IOException("cannot delete message ${m.id}")
+            File(messagesDir, m.id).deleteRecursively()
+        }
+        return old.size
     }
 
     /** Every stored message, newest first; a file that cannot be read is left out. */

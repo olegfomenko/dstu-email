@@ -11,6 +11,8 @@ plugins {
 }
 
 kotlin.sourceSets["main"].kotlin.srcDir("../bindings")
+// IBM Plex, the apps' typeface (SIL OFL 1.1, fonts/OFL.txt), shared by both apps
+sourceSets["main"].resources.srcDir("../fonts")
 
 // Built on JDK 25 for its TLS exporter API; Kotlin 2.2 writes bytecode up to 24.
 kotlin.compilerOptions.jvmTarget.set(JvmTarget.JVM_24)
@@ -52,6 +54,8 @@ compose.desktop {
             appResourcesRootDir.set(project.layout.projectDirectory.dir("../resources"))
             macOS {
                 bundleID = "ua.messenger.ca"
+                // from the design's app icons: 16 and 32 px are its simplified small versions
+                iconFile.set(project.file("icon.icns"))
             }
         }
     }

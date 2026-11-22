@@ -15,7 +15,7 @@ fun main() {
         Window(
             onCloseRequest = ::exitApplication,
             title = "UA Messenger CA",
-            state = rememberWindowState(width = 960.dp, height = 680.dp),
+            state = rememberWindowState(width = 1040.dp, height = 720.dp),
         ) {
             App()
         }

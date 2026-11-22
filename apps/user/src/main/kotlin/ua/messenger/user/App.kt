@@ -1,8 +1,12 @@
 package ua.messenger.user
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -10,27 +14,24 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -39,43 +40,37 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.io.File
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
-import javax.swing.JFileChooser
 import kotlinx.coroutines.delay
 
-private val DATE: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").withZone(ZoneId.systemDefault())
+private val ZONE: ZoneId = ZoneId.systemDefault()
+private val FULL: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").withZone(ZONE)
+private val TIME: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm").withZone(ZONE)
+private val DAY: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd").withZone(ZONE)
 
-/** A file chooser; `name`, a bare file name, is suggested in the chooser's current folder. */
-private fun chooseFile(title: String, save: Boolean, name: String? = null): File? {
-    val chooser = JFileChooser().apply {
-        dialogTitle = title
-        name?.let { selectedFile = File(currentDirectory, File(it).name) }
-    }
-    val result = if (save) chooser.showSaveDialog(null) else chooser.showOpenDialog(null)
-    return if (result == JFileChooser.APPROVE_OPTION) chooser.selectedFile else null
+/** The time for a message today, else its date. */
+private fun short(seconds: Long): String {
+    val t = Instant.ofEpochSecond(seconds)
+    return if (t.atZone(ZONE).toLocalDate() == LocalDate.now(ZONE)) TIME.format(t) else DAY.format(t)
 }
 
-private fun chooseDirectory(title: String): File? {
-    val chooser = JFileChooser().apply {
-        dialogTitle = title
-        fileSelectionMode = JFileChooser.DIRECTORIES_ONLY
-    }
-    return if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) chooser.selectedFile else null
+/** How long until the message goes, here and on the server (R7). */
+private fun expiresIn(date: Long): String {
+    val left = date + TTL_SECONDS - Instant.now().epochSecond
+    return if (left >= 3600) "expires in ${left / 3600} h" else "expires in ${maxOf(1, left / 60)} min"
 }
 
-/** A folder field with a chooser button. */
-@Composable
-private fun FolderField(label: String, value: String, onChange: (String) -> Unit) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        OutlinedTextField(value, onChange, Modifier.weight(1f), label = { Text(label) }, singleLine = true)
-        Spacer(Modifier.width(8.dp))
-        OutlinedButton(onClick = { chooseDirectory(label)?.let { onChange(it.absolutePath) } }) { Text("Choose…") }
-    }
+private fun size(bytes: Long): String = when {
+    bytes < 1024 -> "$bytes B"
+    bytes < 1024 * 1024 -> "${bytes / 1024} KB"
+    else -> "%.1f MB".format(bytes / 1048576.0)
 }
 
 /** The screens before an identity is open. */
@@ -85,12 +80,20 @@ private enum class Start { CHOOSE, IMPORT, OPEN }
 fun App() {
     val scope = rememberCoroutineScope()
     val model = remember { UserModel(scope) }
+    DisposableEffect(model) { onDispose { model.dispose() } }
     var start by remember { mutableStateOf(Start.CHOOSE) }
     // after Close, the choice of import or open again
     LaunchedEffect(model.service == null) { if (model.service == null) start = Start.CHOOSE }
-    MaterialTheme {
-        Surface(Modifier.fillMaxSize()) {
-            Column(Modifier.fillMaxSize().padding(16.dp)) {
+    val message = model.message
+    LaunchedEffect(message) {
+        if (message != null && !isError(message)) {
+            delay(5_000)
+            if (model.message == message) model.message = null
+        }
+    }
+    AppTheme {
+        Box(Modifier.fillMaxSize().background(C.window)) {
+            Column(Modifier.fillMaxSize()) {
                 if (model.service != null) {
                     Workspace(model)
                 } else {
@@ -100,69 +103,78 @@ fun App() {
                         Start.OPEN -> OpenScreen(model) { start = Start.CHOOSE }
                     }
                 }
-                model.message?.let {
-                    Spacer(Modifier.height(8.dp))
-                    HorizontalDivider()
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(it, Modifier.weight(1f).padding(top = 8.dp), color = MaterialTheme.colorScheme.primary)
-                        TextButton(onClick = { model.message = null }) { Text("Dismiss") }
-                    }
-                }
+            }
+            if (message != null && !isError(message)) {
+                Toast(message, Modifier.align(Alignment.BottomEnd).padding(16.dp)) { model.message = null }
             }
         }
     }
 }
 
-/** A masked passphrase field. */
+/** An error from the model, at the top of the content until dismissed. */
 @Composable
-private fun PassphraseField(value: String, modifier: Modifier = Modifier, onChange: (String) -> Unit) {
-    OutlinedTextField(
-        value, onChange, modifier, label = { Text("Passphrase") }, singleLine = true,
-        visualTransformation = PasswordVisualTransformation(),
-    )
+private fun ErrorBanner(model: UserModel) {
+    model.message?.takeIf { isError(it) }?.let { Banner(it, Tone.BAD, onDismiss = { model.message = null }) }
+}
+
+@Composable
+private fun NoIdentityPill() =
+    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) { Chip("No identity open", Tone.NEUTRAL) }
+
+/** A centred form under a top bar with a way back. */
+@Composable
+private fun FormScreen(model: UserModel, title: String, back: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+    TopBar {
+        Breadcrumb("Back", title) { if (!model.busy) back() }
+        NoIdentityPill()
+    }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 48.dp, vertical = 40.dp)) {
+        Column(Modifier.widthIn(max = 560.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
+            Text(title, style = MaterialTheme.typography.headlineSmall)
+            ErrorBanner(model)
+            content()
+        }
+    }
 }
 
 @Composable
 private fun ChooseScreen(go: (Start) -> Unit) {
-    Text("UA Messenger", style = MaterialTheme.typography.headlineSmall)
-    Spacer(Modifier.height(16.dp))
-    Row {
-        Button(onClick = { go(Start.IMPORT) }) { Text("Import a new identity") }
-        Spacer(Modifier.width(8.dp))
-        OutlinedButton(onClick = { go(Start.OPEN) }) { Text("Open an existing identity") }
+    TopBar {
+        Text("UA Messenger", style = MaterialTheme.typography.labelLarge)
+        NoIdentityPill()
+    }
+    Box(Modifier.fillMaxSize().padding(40.dp), contentAlignment = Alignment.Center) {
+        Column(Modifier.width(560.dp), verticalArrangement = Arrangement.spacedBy(24.dp)) {
+            Text("UA Messenger", style = MaterialTheme.typography.headlineSmall)
+            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                ChoiceCard("Import a new identity", Glyph.FILE, primary = true, Modifier.weight(1f)) { go(Start.IMPORT) }
+                ChoiceCard("Open an existing identity", Glyph.FOLDER, primary = false, Modifier.weight(1f)) { go(Start.OPEN) }
+            }
+        }
     }
 }
 
 @Composable
 private fun ImportScreen(model: UserModel, back: () -> Unit) {
-    var file by remember { mutableStateOf<File?>(null) }
+    var file by remember { mutableStateOf("") }
     var dir by remember { mutableStateOf("") }
     var passphrase by remember { mutableStateOf("") }
 
-    Text("Import a new identity", style = MaterialTheme.typography.headlineSmall)
-    Spacer(Modifier.height(8.dp))
-    Text(
-        "The identity file (.$IDENTITY_EXTENSION) and its passphrase come from the CA. The identity, its contacts " +
-            "and mail are kept in the folder you choose, which must hold no identity yet; the passphrase is asked " +
-            "for every time the identity is opened.",
-        style = MaterialTheme.typography.bodySmall,
-    )
-    Spacer(Modifier.height(16.dp))
-    OutlinedButton(onClick = { chooseFile("Identity file (.$IDENTITY_EXTENSION)", save = false)?.let { file = it } }) {
-        Text(file?.name ?: "Choose identity file…")
-    }
-    Spacer(Modifier.height(8.dp))
-    FolderField("Identity folder", dir) { dir = it }
-    Spacer(Modifier.height(8.dp))
-    PassphraseField(passphrase, Modifier.fillMaxWidth()) { passphrase = it }
-    Spacer(Modifier.height(16.dp))
-    Row {
-        Button(
-            enabled = file != null && dir.isNotBlank() && !model.busy,
-            onClick = { file?.let { model.importIdentity(it, File(dir), passphrase) } },
-        ) { Text("Import") }
-        Spacer(Modifier.width(8.dp))
-        TextButton(enabled = !model.busy, onClick = back) { Text("Back") }
+    FormScreen(model, "Import a new identity", back) {
+        Hint(
+            "The identity file (.$IDENTITY_EXTENSION) and its passphrase come from the CA. The identity, its contacts " +
+                "and mail are kept in the folder you choose, which must hold no identity yet; the passphrase is asked " +
+                "for every time the identity is opened.",
+        )
+        FolderField("Identity file (.$IDENTITY_EXTENSION)", file, folder = false) { file = it }
+        FolderField("Identity folder", dir) { dir = it }
+        Field("Passphrase", passphrase, password = true) { passphrase = it }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Primary("Import and open", enabled = file.isNotBlank() && dir.isNotBlank(), busy = model.busy) {
+                model.importIdentity(File(file), File(dir), passphrase)
+            }
+            Quiet("Cancel", enabled = !model.busy, onClick = back)
+        }
     }
 }
 
@@ -171,25 +183,23 @@ private fun OpenScreen(model: UserModel, back: () -> Unit) {
     var dir by remember { mutableStateOf("") }
     var passphrase by remember { mutableStateOf("") }
 
-    Text("Open an existing identity", style = MaterialTheme.typography.headlineSmall)
-    Spacer(Modifier.height(8.dp))
-    Text("An identity folder opens with the identity's passphrase.", style = MaterialTheme.typography.bodySmall)
-    Spacer(Modifier.height(16.dp))
-    FolderField("Identity folder", dir) { dir = it }
-    Spacer(Modifier.height(8.dp))
-    PassphraseField(passphrase, Modifier.fillMaxWidth()) { passphrase = it }
-    Spacer(Modifier.height(16.dp))
-    Row {
-        Button(enabled = dir.isNotBlank() && !model.busy, onClick = { model.open(File(dir), passphrase) }) { Text("Open") }
-        Spacer(Modifier.width(8.dp))
-        TextButton(enabled = !model.busy, onClick = back) { Text("Back") }
+    FormScreen(model, "Open an existing identity", back) {
+        Hint("An identity folder opens with the identity's passphrase.")
+        FolderField("Identity folder", dir) { dir = it }
+        Field("Passphrase", passphrase, password = true) { passphrase = it }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Primary("Open", enabled = dir.isNotBlank(), busy = model.busy) { model.open(File(dir), passphrase) }
+            Quiet("Cancel", enabled = !model.busy, onClick = back)
+        }
     }
 }
 
+private enum class Section { INBOX, SENT, COMPOSE, CONTACTS }
+
 @Composable
-private fun ColumnScope.Workspace(model: UserModel) {
+private fun Workspace(model: UserModel) {
     val service = model.service ?: return
-    var tab by remember { mutableStateOf(0) }
+    var section by remember { mutableStateOf(Section.INBOX) }
     var addingContact by remember { mutableStateOf(false) }
     val clipboard = LocalClipboardManager.current
     LaunchedEffect(service) {
@@ -198,69 +208,173 @@ private fun ColumnScope.Workspace(model: UserModel) {
             delay(30_000)
         }
     }
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Text(service.displayName, style = MaterialTheme.typography.titleMedium)
-            SelectionContainer { Text(service.profile.userId, style = MaterialTheme.typography.bodySmall) }
-        }
-        TextButton(onClick = { clipboard.setText(AnnotatedString(service.profile.userId)) }) { Text("Copy my UserID") }
-        TextButton(enabled = !model.syncing, onClick = { model.sync() }) { Text("Check mail") }
-        TextButton(enabled = !model.busy, onClick = { model.close() }) { Text("Close") }
-    }
-    Spacer(Modifier.height(8.dp))
-    if (addingContact) {
-        AddContactScreen(model) { addingContact = false }
-        return
-    }
-    TabRow(selectedTabIndex = tab) {
-        listOf("Inbox", "Sent", "New message", "Contacts").forEachIndexed { i, title ->
-            Tab(selected = tab == i, onClick = { tab = i }, text = { Text(title) })
-        }
-    }
-    Spacer(Modifier.height(12.dp))
     val me = service.profile.userId
-    when (tab) {
-        0 -> Mailbox(model, model.messages.filter { it.from != me })
-        1 -> Mailbox(model, model.messages.filter { it.from == me })
-        2 -> Compose(model, addContact = { addingContact = true }) { tab = 1 }
-        else -> Contacts(model) { addingContact = true }
+    val inbox = model.messages.filter { it.from != me }
+    val sent = model.messages.filter { it.from == me }
+
+    Box(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize()) {
+            TopBar {
+                Breadcrumb(null, "UA Messenger")
+                Text("/", color = C.border)
+                Text(service.displayName, Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
+                Hint(
+                    when {
+                        model.syncing -> "Checking mail…"
+                        else -> model.checkedAt?.let { "Mail checked ${short(it)} · every 30 s" } ?: "Mail is checked every 30 s"
+                    },
+                )
+                Secondary("Check mail", enabled = !model.syncing, icon = Glyph.REFRESH) { model.sync() }
+                Destructive("Close", enabled = !model.busy) { model.close() }
+            }
+            Row(Modifier.fillMaxSize()) {
+                Sidebar {
+                    Text(service.displayName, Modifier.padding(horizontal = 12.dp), style = MaterialTheme.typography.titleMedium)
+                    SelectionContainer(Modifier.padding(horizontal = 12.dp)) { Text(grouped(me), color = C.ink2, style = MONO) }
+                    Quiet("Copy my UserID", icon = Glyph.COPY) { clipboard.setText(AnnotatedString(me)) }
+                    Spacer(Modifier.height(8.dp))
+                    Primary("New message", modifier = Modifier.fillMaxWidth(), icon = Glyph.WRITE) { section = Section.COMPOSE }
+                    Spacer(Modifier.height(8.dp))
+                    NavItem("Inbox", Glyph.INBOX, inbox.count { !it.read }.takeIf { it > 0 }, section == Section.INBOX) { section = Section.INBOX }
+                    NavItem("Sent", Glyph.SEND, null, section == Section.SENT) { section = Section.SENT }
+                    NavItem("Contacts", Glyph.USERS, model.contacts.size, section == Section.CONTACTS) { section = Section.CONTACTS }
+                    if (section != Section.COMPOSE && model.draft.let { it.to.isNotEmpty() || it.subject.isNotEmpty() || it.body.isNotEmpty() }) {
+                        Spacer(Modifier.height(8.dp))
+                        NavItem("Draft in progress", Glyph.WRITE, null, false) { section = Section.COMPOSE }
+                    }
+                }
+                Column(Modifier.weight(1f).fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    ErrorBanner(model)
+                    when (section) {
+                        Section.INBOX -> Mailbox(model, "Inbox", inbox, me) { section = Section.COMPOSE }
+                        Section.SENT -> Mailbox(model, "Sent", sent, me) { section = Section.COMPOSE }
+                        Section.COMPOSE -> Compose(model, addContact = { addingContact = true }) { section = Section.SENT }
+                        Section.CONTACTS -> Contacts(model, add = { addingContact = true }) { section = Section.COMPOSE }
+                    }
+                }
+            }
+        }
+        if (addingContact) AddContactSheet(model) { addingContact = false }
     }
 }
 
-/** A name for a UserID: the contact's, else the text itself. */
-private fun UserModel.nameOf(userId: String) = contacts.find { it.userId == userId }?.displayName ?: userId
+/** A name for a UserID: the contact's, else the grouped text. */
+private fun UserModel.nameOf(userId: String) = contacts.find { it.userId == userId }?.displayName ?: grouped(userId)
+
+/** The draft becomes a reply to `to`; "Re: " is added once. */
+private fun UserModel.reply(m: StoredMessage, to: List<String>) {
+    draft.clear()
+    draft.to.addAll(to.distinct())
+    draft.subject = if (m.subject.startsWith("Re:")) m.subject else "Re: ${m.subject}"
+}
 
 @Composable
-private fun ColumnScope.Mailbox(model: UserModel, list: List<StoredMessage>) {
-    var selected by remember { mutableStateOf<String?>(null) }
-    Row(Modifier.fillMaxWidth().weight(1f)) {
-        LazyColumn(Modifier.weight(1f).fillMaxHeight()) {
-            items(list, key = { it.id }) { m ->
-                Column(Modifier.fillMaxWidth().clickable { selected = m.id }.padding(vertical = 6.dp)) {
-                    Text(m.subject.ifBlank { "(no subject)" }, style = MaterialTheme.typography.titleSmall)
-                    Text("${m.fromName} · ${DATE.format(Instant.ofEpochSecond(m.date))}", style = MaterialTheme.typography.bodySmall)
+private fun ColumnScope.Mailbox(model: UserModel, title: String, list: List<StoredMessage>, me: String, compose: () -> Unit) {
+    var selected by remember(title) { mutableStateOf<String?>(null) }
+    var search by remember(title) { mutableStateOf("") }
+    val inbox = title == "Inbox"
+    val q = search.trim().lowercase()
+    val shown = list.sortedByDescending { it.date }.filter {
+        q.isEmpty() || q in it.subject.lowercase() || q in it.body.lowercase() || q in it.fromName.lowercase()
+    }
+    Row(Modifier.fillMaxWidth().weight(1f), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        Column(Modifier.width(320.dp).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(title, style = MaterialTheme.typography.headlineSmall)
+                val unread = list.count { !it.read }
+                Hint(if (inbox && unread > 0) "${list.size} · $unread unread" else "${list.size}")
+            }
+            Field("Search", search, placeholder = "Subject, text or sender") { search = it }
+            Panel(Modifier.fillMaxWidth().weight(1f)) {
+                if (shown.isEmpty()) {
+                    Box(Modifier.padding(16.dp)) { Hint(if (list.isEmpty()) "No messages yet." else "No message matches.") }
                 }
-                HorizontalDivider()
+                LazyColumn(Modifier.fillMaxSize()) {
+                    items(shown, key = { it.id }) { m ->
+                        val who = if (inbox) m.fromName else "To " + m.to.filter { it != me }.joinToString { model.nameOf(it) }
+                        Column(
+                            Modifier.fillMaxWidth().background(if (m.id == selected) C.accentTint else C.surface)
+                                .clickable {
+                                    selected = m.id
+                                    model.markRead(m)
+                                }.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                if (!m.read) Box(Modifier.size(8.dp).background(C.accent, CircleShape))
+                                Text(
+                                    who, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = if (m.read) FontWeight.Medium else FontWeight.SemiBold),
+                                )
+                                Hint(short(m.date))
+                            }
+                            Text(m.subject.ifBlank { "(no subject)" }, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                if (m.attachments.isNotEmpty()) GlyphIcon(Glyph.ATTACH, C.ink2, 12.dp)
+                                Text(
+                                    if (m.attachments.isNotEmpty()) "${m.attachments.size} attachment(s) · ${size(m.attachments.sumOf { it.size })}"
+                                    else m.body.lineSequence().firstOrNull { it.isNotBlank() } ?: "",
+                                    Modifier.weight(1f), color = C.ink2, style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                )
+                                Hint(expiresIn(m.date))
+                            }
+                        }
+                        Box(Modifier.fillMaxWidth().height(1.dp).background(C.sidebar))
+                    }
+                }
             }
         }
-        Spacer(Modifier.width(16.dp))
-        Column(Modifier.weight(2f).fillMaxHeight().verticalScroll(rememberScrollState())) {
-            val m = list.find { it.id == selected } ?: return@Column Text("No message selected")
-            Text(m.subject.ifBlank { "(no subject)" }, style = MaterialTheme.typography.titleMedium)
-            Text("From ${m.fromName} (${m.from})", style = MaterialTheme.typography.bodySmall)
-            Text("To ${m.to.joinToString { model.nameOf(it) }}", style = MaterialTheme.typography.bodySmall)
-            Text(DATE.format(Instant.ofEpochSecond(m.date)), style = MaterialTheme.typography.bodySmall)
-            Spacer(Modifier.height(12.dp))
-            SelectionContainer { Text(m.body) }
-            m.attachments.forEach { a ->
-                Spacer(Modifier.height(8.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("${a.name} (${a.size} bytes)", Modifier.weight(1f))
-                    OutlinedButton(
-                        enabled = !model.busy,
-                        onClick = { chooseFile("Save attachment", save = true, a.file)?.let { model.saveAttachment(m, a, it) } },
-                    ) {
-                        Text("Save…")
+        Panel(Modifier.weight(1f).fillMaxHeight()) {
+            val m = shown.find { it.id == selected }
+            if (m == null) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Hint("No message selected") }
+                return@Panel
+            }
+            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                Text(m.subject.ifBlank { "(no subject)" }, style = MaterialTheme.typography.titleLarge)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Avatar(if (inbox) m.fromName else service(model).displayName)
+                    Column(Modifier.weight(1f)) {
+                        if (inbox) {
+                            Text(m.fromName, style = MaterialTheme.typography.labelLarge)
+                            SelectionContainer { Text(grouped(m.from), color = C.ink2, style = MONO) }
+                        } else {
+                            Text("You", style = MaterialTheme.typography.labelLarge)
+                        }
+                        Hint("to " + m.to.joinToString { if (it == me) "you" else model.nameOf(it) })
+                    }
+                    Column(horizontalAlignment = Alignment.End) {
+                        Hint(FULL.format(Instant.ofEpochSecond(m.date)))
+                        Hint(expiresIn(m.date))
+                    }
+                }
+                SelectionContainer { Text(m.body) }
+                if (m.attachments.isNotEmpty()) {
+                    SectionLabel("${m.attachments.size} attachment(s)")
+                    m.attachments.forEach { a ->
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            GlyphIcon(Glyph.FILE, C.ink2)
+                            Column(Modifier.weight(1f)) {
+                                Text(a.name, style = MaterialTheme.typography.labelLarge)
+                                Hint("${a.mediaType} · ${size(a.size)}")
+                            }
+                            Secondary("Save…", enabled = !model.busy, icon = Glyph.SAVE) {
+                                choose("Save attachment", save = true, name = a.name)?.let { model.saveAttachment(m, a, it) }
+                            }
+                        }
+                    }
+                }
+                if (inbox) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Secondary("Reply", icon = Glyph.REPLY) {
+                            model.reply(m, listOf(m.from))
+                            compose()
+                        }
+                        Quiet("Reply all") {
+                            model.reply(m, (listOf(m.from) + m.to).filter { it != me })
+                            compose()
+                        }
                     }
                 }
             }
@@ -268,78 +382,120 @@ private fun ColumnScope.Mailbox(model: UserModel, list: List<StoredMessage>) {
     }
 }
 
-/** A new message to contacts; the sender gets it in Sent. The draft outlives tab switches. */
+private fun service(model: UserModel) = model.service ?: error("no identity open")
+
+/** A new message to contacts; the sender gets it in Sent. The draft outlives section switches. */
 @Composable
 private fun ColumnScope.Compose(model: UserModel, addContact: () -> Unit, onSent: () -> Unit) {
     val draft = model.draft
     val to = draft.to
     val files = draft.files
+    var picking by remember { mutableStateOf(false) }
 
-    if (model.contacts.isEmpty()) {
-        Text("Messages go to contacts; add one first.")
-        Spacer(Modifier.height(8.dp))
-        Button(onClick = addContact) { Text("Add a contact…") }
+    Text("New message", style = MaterialTheme.typography.headlineSmall)
+    if (model.contacts.isEmpty() && to.isEmpty()) {
+        Panel(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("Messages go to contacts; add one first.")
+                Primary("Add a contact…", enabled = !model.busy, icon = Glyph.PLUS, onClick = addContact)
+            }
+        }
         return
     }
-    Text("To", style = MaterialTheme.typography.titleSmall)
-    model.contacts.forEach { c ->
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Checkbox(checked = c.userId in to, onCheckedChange = { on -> if (on) to.add(c.userId) else to.remove(c.userId) })
-            Text(c.displayName)
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Label("To")
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            to.forEach { id ->
+                Row(
+                    Modifier.background(C.accentTint, CircleShape).padding(start = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(model.nameOf(id), color = C.accent, style = MaterialTheme.typography.labelMedium)
+                    TextButton({ to.remove(id) }, Modifier.height(28.dp)) { GlyphIcon(Glyph.CLOSE, C.accent, 12.dp) }
+                }
+            }
+            val others = model.contacts.filter { it.userId !in to }
+            Box {
+                Quiet("Add recipient…", enabled = others.isNotEmpty(), icon = Glyph.PLUS) { picking = true }
+                DropdownMenu(picking, { picking = false }) {
+                    others.forEach { c ->
+                        DropdownMenuItem({ Text(c.displayName) }, {
+                            to.add(c.userId)
+                            picking = false
+                        })
+                    }
+                }
+            }
         }
     }
-    OutlinedTextField(draft.subject, { draft.subject = it }, Modifier.fillMaxWidth(), label = { Text("Subject") }, singleLine = true)
-    Spacer(Modifier.height(8.dp))
-    OutlinedTextField(draft.body, { draft.body = it }, Modifier.fillMaxWidth().weight(1f), label = { Text("Message") })
+    Field("Subject", draft.subject) { draft.subject = it }
+    Field("Message", draft.body, Modifier.fillMaxWidth().weight(1f), singleLine = false) { draft.body = it }
     files.forEach { f ->
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(f.name, Modifier.weight(1f))
-            TextButton(onClick = { files.remove(f) }) { Text("Remove") }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            GlyphIcon(Glyph.FILE, C.ink2)
+            Text(f.name, Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
+            Hint(size(f.length()))
+            Quiet("Remove") { files.remove(f) }
         }
     }
-    Spacer(Modifier.height(8.dp))
-    Row {
-        OutlinedButton(onClick = { chooseFile("Attach a file", save = false)?.let { files.add(it) } }) { Text("Attach…") }
-        Spacer(Modifier.width(8.dp))
-        Button(enabled = to.isNotEmpty() && !model.busy, onClick = { model.send(onSent) }) { Text("Send") }
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Secondary("Attach…", icon = Glyph.ATTACH) { choose("Attach a file")?.let { files.add(it) } }
+        Quiet("Discard", enabled = !model.busy) { draft.clear() }
+        Spacer(Modifier.weight(1f))
+        Primary("Send", enabled = to.isNotEmpty(), busy = model.busy, icon = Glyph.SEND) { model.send(onSent) }
     }
 }
 
 @Composable
-private fun ColumnScope.Contacts(model: UserModel, add: () -> Unit) {
-    Button(enabled = !model.busy, onClick = add) { Text("Add a contact…") }
-    Spacer(Modifier.height(8.dp))
-    LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
-        items(model.contacts, key = { it.userId }) { c ->
-            Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text(c.displayName)
-                    SelectionContainer { Text(c.userId, style = MaterialTheme.typography.bodySmall) }
+private fun ColumnScope.Contacts(model: UserModel, add: () -> Unit, compose: () -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("Contacts", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
+        Primary("Add a contact", enabled = !model.busy, icon = Glyph.PLUS, onClick = add)
+    }
+    Panel(Modifier.fillMaxWidth().weight(1f)) {
+        if (model.contacts.isEmpty()) {
+            Box(Modifier.padding(24.dp)) { Hint("No contacts yet. Ask a colleague for their UserID and add them.") }
+        }
+        LazyColumn(Modifier.fillMaxSize()) {
+            items(model.contacts, key = { it.userId }) { c ->
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Avatar(c.displayName)
+                    Column(Modifier.weight(1f)) {
+                        Text(c.displayName, style = MaterialTheme.typography.labelLarge)
+                        SelectionContainer { Text(grouped(c.userId), color = C.ink2, style = MONO) }
+                    }
+                    Secondary("Message", icon = Glyph.WRITE) {
+                        if (c.userId !in model.draft.to) model.draft.to.add(c.userId)
+                        compose()
+                    }
+                    Destructive("Remove", enabled = !model.busy) { model.removeContact(c.userId) }
                 }
-                TextButton(enabled = !model.busy, onClick = { model.removeContact(c.userId) }) { Text("Remove") }
+                Box(Modifier.fillMaxWidth().height(1.dp).background(C.sidebar))
             }
-            HorizontalDivider()
         }
     }
 }
 
 /** A new contact, by the UserID they share; the directory must list them. */
 @Composable
-private fun AddContactScreen(model: UserModel, back: () -> Unit) {
+private fun AddContactSheet(model: UserModel, close: () -> Unit) {
     var userId by remember { mutableStateOf("") }
-    Text("Add a contact", style = MaterialTheme.typography.titleMedium)
-    Spacer(Modifier.height(8.dp))
-    Text(
-        "Ask the contact for their UserID (\"Copy my UserID\" in their app). Their certificates are looked up on " +
-            "the server and checked against the CA.",
-        style = MaterialTheme.typography.bodySmall,
-    )
-    Spacer(Modifier.height(8.dp))
-    OutlinedTextField(userId, { userId = it }, Modifier.fillMaxWidth(), label = { Text("UserID") }, singleLine = true)
-    Spacer(Modifier.height(16.dp))
-    Row {
-        Button(enabled = userId.isNotBlank() && !model.busy, onClick = { model.addContact(userId, back) }) { Text("Add") }
-        Spacer(Modifier.width(8.dp))
-        TextButton(enabled = !model.busy, onClick = back) { Text("Back") }
+    // only errors of this sheet; an older one stays on the screen behind
+    val before = remember { model.message }
+    Sheet("Add a contact", onClose = { if (!model.busy) close() }) {
+        Field("UserID", userId, mono = true) { userId = it }
+        Hint(
+            "Ask the contact for their UserID (Copy my UserID in their app), pasted with or without spaces. Their " +
+                "certificates are looked up on the server and checked against the CA.",
+        )
+        model.message?.takeIf { isError(it) && it != before }?.let { Banner(it, Tone.BAD, onDismiss = { model.message = null }) }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Primary("Add", enabled = userId.isNotBlank(), busy = model.busy) { model.addContact(userId, close) }
+            Quiet("Cancel", enabled = !model.busy, onClick = close)
+        }
     }
 }

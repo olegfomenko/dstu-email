@@ -119,12 +119,17 @@ class CaModel(private val scope: CoroutineScope) {
         "Pair listed on the server"
     }
 
-    /** 5.4: the next CRL, complete; kept on disk until uploaded. */
-    fun revoke(userIds: List<String>, reason: RevocationReason) = work("Revocation") {
+    /** 5.4: the next CRL, complete, uploaded at once when a server is set; else it waits on disk. */
+    fun revoke(userId: String, reason: RevocationReason, onDone: () -> Unit) = work("Revocation", onDone) {
         val service = ca ?: error("no CA open")
-        val crl = service.revokeUsers(userIds, reason)
+        val crl = service.revokeUsers(listOf(userId), reason)
+        val upload = service.state.server?.let { runCatching { service.uploadCrl(crl) } }
         refresh(service)
-        "CRL issued, ${crl.size} bytes; upload it or save it"
+        when {
+            upload == null -> "CRL signed; connect to the server and upload it"
+            upload.isFailure -> "Revoked, but the CRL upload failed: ${upload.exceptionOrNull()?.message}"
+            else -> "Revoked; the server applied the CRL"
+        }
     }
 
     fun uploadCrl() = work("CRL upload") {

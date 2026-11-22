@@ -170,4 +170,32 @@ class UserServiceTest {
             assertFalse(m.to.any { userIdText(it) == a.userId })
         }
     }
+
+    /** R7 and the read flag: expired messages go with their attachments, a read one stays read. */
+    @Test
+    fun deletesExpiredAndKeepsReadState() {
+        val root = tempDir("expiry")
+        val (file, _) = TestCa(File(root, "ca")).issue("Alice", Server("127.0.0.1", 8443, "00"), File(root, "a.uaid"), ALICE)
+        val alice = UserService.importIdentity(File(root, "alice"), file, ALICE)
+        val dir = File(root, "alice/messages").apply { mkdirs() }
+        val now = nowSeconds().toLong()
+        fun put(id: String, date: Long) {
+            File(dir, id).mkdirs()
+            File(dir, "$id/0-a.txt").writeText("a")
+            StoredMessage(id, "x", "X", listOf(alice.profile.userId), date, "s", "b", emptyList()).save(File(dir, "$id.json"))
+        }
+        put("old", now - TTL_SECONDS)
+        put("new", now - TTL_SECONDS + 60)
+        assertEquals(1, alice.deleteExpired())
+        assertFalse(File(dir, "old.json").exists() || File(dir, "old").exists())
+        val fresh = alice.messages().single()
+        assertFalse(fresh.read)
+        alice.markRead(fresh)
+        assertTrue(alice.messages().single().read)
+        // a message deleted meanwhile is not written back by marking it read
+        File(dir, "new.json").delete()
+        alice.markRead(fresh)
+        assertTrue(alice.messages().isEmpty())
+        alice.close()
+    }
 }
