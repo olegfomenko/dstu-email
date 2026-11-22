@@ -6,9 +6,10 @@
 use std::path::Path;
 
 use der::Decode;
-use protocol::cert::Certificate;
+use protocol::pki::cert::Certificate;
 use server::config::Config;
 use server::{router, AppState, Store, SystemClock};
+use uapkic::dstu4145::Curve257;
 use zeroize::Zeroizing;
 
 type Fallible<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -26,6 +27,9 @@ async fn main() -> Fallible<()> {
         .unwrap_or("mail-server.toml");
     let config = Config::load(Path::new(path))?;
     let ca_root = Certificate::from_der(&read(&config.ca.root_der)?)?;
+    ca_root
+        .validate_ca(&mut Curve257::new()?, protocol::time::now())
+        .map_err(|e| format!("{}: {e}", config.ca.root_der.display()))?;
     let tls = server::tls::config(&read(&config.tls.cert_pem)?, &read(&config.tls.key_pem)?)?;
     let listener = tokio::net::TcpListener::bind(&config.listen).await?;
     let store = Store::connect(&config.store.url).await?;

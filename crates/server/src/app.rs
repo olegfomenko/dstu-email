@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use axum::routing::{post, put};
 use axum::Router;
-use protocol::cert::Certificate;
+use protocol::pki::cert::Certificate;
 use protocol::time::UnixSeconds;
 use zeroize::Zeroizing;
 

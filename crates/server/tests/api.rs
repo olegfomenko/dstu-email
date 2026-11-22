@@ -6,23 +6,23 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use api::types::*;
-use api::{bearer, ApiError, ApiErrorReason};
 use axum::body::Body;
 use axum::extract::Extension;
 use axum::Router;
 use bytes::Bytes;
-use crypto::backend::{KeyBackend, KeyUsage};
-use crypto::soft::{MemoryStore as KeyStore, SoftBackend};
-use crypto::KeyId;
 use der::{Decode, Encode};
 use http::{header, Method, Request, StatusCode};
-use protocol::cert::{self, Certificate, Kind, Request as CertRequest, TbsCertificate};
-use protocol::crl;
-use protocol::outer::OuterEnvelope;
-use protocol::registration::{Applicant, UserKeys};
-use protocol::send::{self, Attachment, Draft, Lookup, Sender};
+use protocol::api::types::*;
+use protocol::api::{ApiError, ApiErrorReason};
+use protocol::keys::backend::{KeyBackend, KeyUsage};
+use protocol::keys::soft::{MemoryStore as KeyStore, SoftBackend};
+use protocol::message::outer::OuterEnvelope;
+use protocol::message::send::{self, Attachment, Draft, Lookup, Sender};
+use protocol::pki::cert::{self, Certificate, Kind, Request as CertRequest, TbsCertificate};
+use protocol::pki::crl;
+use protocol::pki::registration::{Applicant, UserKeys};
 use protocol::time;
+use protocol::KeyId;
 use server::http::ChannelBinding;
 use server::{router, AppState, Clock, Store};
 use tokio::sync::{Mutex, MutexGuard};
@@ -81,7 +81,7 @@ fn enroll(ca: &mut Ca, name: &str) -> User {
     let mut backend = SoftBackend::new(Box::new(KeyStore::new())).unwrap();
     let keys = UserKeys::generate(&mut backend).unwrap();
     let applicant = Applicant {
-        subject: protocol::cert::UserSubject {
+        subject: protocol::pki::cert::UserSubject {
             user_id: keys.user_id,
             display_name: name.to_owned(),
         },
@@ -165,7 +165,10 @@ struct Reply {
 
 impl Reply {
     fn error(&self) -> ApiError {
-        assert_eq!(self.content_type.as_deref(), Some(api::DER_MEDIA_TYPE));
+        assert_eq!(
+            self.content_type.as_deref(),
+            Some(protocol::api::DER_MEDIA_TYPE)
+        );
         ApiError::from_der(&self.body).unwrap()
     }
     fn expect(&self, status: u16, reason: ApiErrorReason) -> ApiError {
@@ -228,7 +231,7 @@ impl App {
         self.call(
             Method::POST,
             path,
-            Some(api::DER_MEDIA_TYPE),
+            Some(protocol::api::DER_MEDIA_TYPE),
             value.to_der().unwrap(),
             bearer,
         )
@@ -274,7 +277,7 @@ impl App {
             )
             .await;
         let a: AuthenticateResponse = r.ok();
-        bearer::header_value(&a.session_token).unwrap()
+        protocol::api::header_value(&a.session_token).unwrap()
     }
 
     fn compose(&self, sender: &mut User, to: &[&User], files: &[Attachment<'_>]) -> send::Outgoing {
@@ -330,7 +333,7 @@ async fn unknown_path_and_wrong_method_are_404_not_found() {
     app.call(
         Method::POST,
         "/v1/nothing",
-        Some(api::DER_MEDIA_TYPE),
+        Some(protocol::api::DER_MEDIA_TYPE),
         vec![0x30, 0x00],
         None,
     )
@@ -364,17 +367,17 @@ async fn wrong_media_type_trailing_bytes_and_oversized_body_are_400_rejected() {
     app.call(
         Method::POST,
         "/v1/auth/challenge",
-        Some(api::DER_MEDIA_TYPE),
+        Some(protocol::api::DER_MEDIA_TYPE),
         trailing,
         None,
     )
     .await
     .expect(400, ApiErrorReason::Rejected);
-    let big = vec![0u8; api::limits::MAX_DER_BODY + 1];
+    let big = vec![0u8; protocol::api::MAX_DER_BODY + 1];
     app.call(
         Method::POST,
         "/v1/auth/challenge",
-        Some(api::DER_MEDIA_TYPE),
+        Some(protocol::api::DER_MEDIA_TYPE),
         big,
         None,
     )
@@ -410,7 +413,7 @@ async fn session_token_missing_forged_or_expired_is_401_session_invalid() {
     app.post(
         "/v1/messages/list",
         &req,
-        Some(&bearer::header_value(&forged).unwrap()),
+        Some(&protocol::api::header_value(&forged).unwrap()),
     )
     .await
     .expect(401, ApiErrorReason::SessionInvalid);
@@ -649,7 +652,7 @@ async fn auth_success_returns_a_working_token_and_the_server_time() {
         a.session_token.verify(&app.k_session, NOW).unwrap(),
         alice.keys.user_id
     );
-    let token = bearer::header_value(&a.session_token).unwrap();
+    let token = protocol::api::header_value(&a.session_token).unwrap();
     app.post(
         "/v1/messages/list",
         &ListMessagesRequest { cursor: 0 },
@@ -714,7 +717,7 @@ async fn submit_with_bad_header_fields_is_400_rejected() {
         .await
         .expect(400, ApiErrorReason::Rejected);
     let mut bad = env.clone();
-    bad.content.content_type = protocol::oid::ID_SIGNED_DATA;
+    bad.content.content_type = protocol::pki::algs::ID_SIGNED_DATA;
     app.submit(&bad, &token)
         .await
         .expect(400, ApiErrorReason::Rejected);
@@ -724,7 +727,7 @@ async fn submit_with_bad_header_fields_is_400_rejected() {
         .await
         .expect(400, ApiErrorReason::Rejected);
     let mut bad = env.clone();
-    for i in 0..api::limits::MAX_RECIPIENTS as u8 {
+    for i in 0..protocol::api::MAX_RECIPIENTS as u8 {
         bad.header
             .recipients
             .push(der::asn1::OctetString::new([i; 32]).unwrap());
@@ -741,7 +744,7 @@ async fn submit_with_bad_header_fields_is_400_rejected() {
         .await
         .expect(400, ApiErrorReason::Rejected);
     let mut bad = env.clone();
-    for i in 0..=api::limits::MAX_BLOB_IDS as u8 {
+    for i in 0..=protocol::api::MAX_BLOB_IDS as u8 {
         bad.header
             .blob_ids
             .push(der::asn1::OctetString::new([i; 16]).unwrap());
@@ -857,18 +860,18 @@ async fn upload_blob_with_bad_id_or_oversized_body_is_400_rejected() {
     app.call(
         Method::PUT,
         "/v1/blobs/zz",
-        Some(api::BLOB_MEDIA_TYPE),
+        Some(protocol::api::BLOB_MEDIA_TYPE),
         vec![1],
         Some(&token),
     )
     .await
     .expect(400, ApiErrorReason::Rejected);
-    let path = api::Endpoint::upload_blob_path(&[1u8; 16]);
+    let path = protocol::api::Endpoint::upload_blob_path(&[1u8; 16]);
     app.call(
         Method::PUT,
         &path,
-        Some(api::BLOB_MEDIA_TYPE),
-        vec![0u8; api::limits::MAX_BLOB + 1],
+        Some(protocol::api::BLOB_MEDIA_TYPE),
+        vec![0u8; protocol::api::MAX_BLOB + 1],
         Some(&token),
     )
     .await
@@ -898,8 +901,8 @@ async fn upload_of_an_undeclared_or_foreign_blob_is_404_blob_unknown_naming_it()
     let e = app
         .call(
             Method::PUT,
-            &api::Endpoint::upload_blob_path(&[9u8; 16]),
-            Some(api::BLOB_MEDIA_TYPE),
+            &protocol::api::Endpoint::upload_blob_path(&[9u8; 16]),
+            Some(protocol::api::BLOB_MEDIA_TYPE),
             blob.clone(),
             Some(&token_a),
         )
@@ -910,8 +913,8 @@ async fn upload_of_an_undeclared_or_foreign_blob_is_404_blob_unknown_naming_it()
     let e = app
         .call(
             Method::PUT,
-            &api::Endpoint::upload_blob_path(blob_id),
-            Some(api::BLOB_MEDIA_TYPE),
+            &protocol::api::Endpoint::upload_blob_path(blob_id),
+            Some(protocol::api::BLOB_MEDIA_TYPE),
             blob.clone(),
             Some(&token_b),
         )
@@ -965,12 +968,12 @@ async fn blob_upload_makes_the_message_visible_and_a_different_reupload_is_409_d
     .await
     .expect(404, ApiErrorReason::NotFound);
     // upload
-    let path = api::Endpoint::upload_blob_path(blob_id);
+    let path = protocol::api::Endpoint::upload_blob_path(blob_id);
     let up: UploadBlobResponse = app
         .call(
             Method::PUT,
             &path,
-            Some(api::BLOB_MEDIA_TYPE),
+            Some(protocol::api::BLOB_MEDIA_TYPE),
             blob.clone(),
             Some(&token_a),
         )
@@ -981,7 +984,7 @@ async fn blob_upload_makes_the_message_visible_and_a_different_reupload_is_409_d
     app.call(
         Method::PUT,
         &path,
-        Some(api::BLOB_MEDIA_TYPE),
+        Some(protocol::api::BLOB_MEDIA_TYPE),
         blob.clone(),
         Some(&token_a),
     )
@@ -992,7 +995,7 @@ async fn blob_upload_makes_the_message_visible_and_a_different_reupload_is_409_d
     app.call(
         Method::PUT,
         &path,
-        Some(api::BLOB_MEDIA_TYPE),
+        Some(protocol::api::BLOB_MEDIA_TYPE),
         other,
         Some(&token_a),
     )
@@ -1027,7 +1030,10 @@ async fn blob_upload_makes_the_message_visible_and_a_different_reupload_is_409_d
         )
         .await;
     assert_eq!(got.status, StatusCode::OK);
-    assert_eq!(got.content_type.as_deref(), Some(api::BLOB_MEDIA_TYPE));
+    assert_eq!(
+        got.content_type.as_deref(),
+        Some(protocol::api::BLOB_MEDIA_TYPE)
+    );
     assert_eq!(got.body.as_ref(), blob.as_slice());
 }
 
@@ -1044,7 +1050,7 @@ async fn list_pages_in_submission_order_with_the_cursor_and_more_flag() {
     let token_b = app.login(&mut bob).await;
     // one real envelope, re-labelled with fresh message ids: the server does not open the content
     let base = app.compose(&mut alice, &[&bob], &[]).envelope;
-    let n = api::limits::MAX_LIST_ENTRIES + 1;
+    let n = protocol::api::MAX_LIST_ENTRIES + 1;
     let mut ids = Vec::new();
     for i in 0..n {
         let mut env = base.clone();
@@ -1064,7 +1070,7 @@ async fn list_pages_in_submission_order_with_the_cursor_and_more_flag() {
         )
         .await
         .ok();
-    assert_eq!(page.messages.len(), api::limits::MAX_LIST_ENTRIES);
+    assert_eq!(page.messages.len(), protocol::api::MAX_LIST_ENTRIES);
     assert!(page.more);
     assert_eq!(page.messages[0].message_id.as_bytes(), ids[0]);
     let rest: ListMessagesResponse = app

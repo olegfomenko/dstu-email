@@ -1,6 +1,6 @@
-# Development stack: Postgres and the mail server. `make env` fills ./env (TLS certificate,
-# configuration) through the server image; CA_root goes there as ca_root.der; `make up` starts both
-# services.
+# Development stack: Postgres and the mail server. ./env holds the files the CA app exports
+# (ca_root.der, tls-cert.pem, tls-key.pem); `make env` adds the configuration through the server
+# image; `make up` starts both services.
 
 services:
   db:
@@ -25,7 +25,6 @@ services:
       db:
         condition: service_healthy
     environment:
-      SERVER_ID: ${SERVER_ID:-localhost}
       STORE_URL: postgres://postgres:mail@db/mail
     volumes:
       - ./env:/env

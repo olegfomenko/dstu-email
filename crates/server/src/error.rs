@@ -1,10 +1,10 @@
 //! Failures: [`Fail`] wraps the `ApiError` of a failed operation and renders it as the DER body
 //! with the reason's status (transport rule 7).
 
-use api::{ApiError, ApiErrorReason};
 use axum::response::{IntoResponse, Response};
 use der::Encode;
 use http::StatusCode;
+use protocol::api::{ApiError, ApiErrorReason};
 
 use crate::http::with_headers;
 
@@ -67,10 +67,10 @@ impl From<protocol::Error> for Fail {
     }
 }
 
-impl From<api::Error> for Fail {
-    fn from(e: api::Error) -> Fail {
+impl From<protocol::api::Error> for Fail {
+    fn from(e: protocol::api::Error) -> Fail {
         match e {
-            api::Error::Bearer => Fail::session_invalid(),
+            protocol::api::Error::Bearer => Fail::session_invalid(),
             _ => Fail::rejected(),
         }
     }
@@ -96,6 +96,9 @@ impl IntoResponse for Fail {
         let status =
             StatusCode::from_u16(self.0.status()).unwrap_or(StatusCode::SERVICE_UNAVAILABLE);
         let body = self.0.to_der().unwrap_or_default();
-        with_headers((status, body).into_response(), api::DER_MEDIA_TYPE)
+        with_headers(
+            (status, body).into_response(),
+            protocol::api::DER_MEDIA_TYPE,
+        )
     }
 }

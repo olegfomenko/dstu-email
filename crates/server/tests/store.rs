@@ -3,17 +3,17 @@
 //! visibility through blobs, paging, expiry and cascade). The decisions built on them are covered
 //! by the API tests.
 
-use crypto::backend::{KeyBackend, KeyUsage};
-use crypto::soft::{MemoryStore as KeyStore, SoftBackend};
-use protocol::cert::{self, Certificate, Kind, Request, TbsCertificate};
-use protocol::registration::{Applicant, UserKeys};
+use protocol::keys::backend::{KeyBackend, KeyUsage};
+use protocol::keys::soft::{MemoryStore as KeyStore, SoftBackend};
+use protocol::pki::cert::{self, Certificate, Kind, Request, TbsCertificate};
+use protocol::pki::registration::{Applicant, UserKeys};
 use server::store::{self, MessageRow, NewMessage, Store, UserRecord, T_DUP};
 
 const NOW: u64 = 1_800_000_000;
 
 struct Ca {
     backend: SoftBackend,
-    key: crypto::KeyId,
+    key: protocol::KeyId,
     cert: Certificate,
 }
 

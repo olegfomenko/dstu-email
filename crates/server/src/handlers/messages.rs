@@ -1,15 +1,15 @@
 //! *Submit message*, *Upload blob*, *List new messages*, *Fetch message*, *Fetch blob* (5.6, 5.7).
 
-use api::types::{
+use axum::extract::{Path, Request, State};
+use axum::response::Response;
+use protocol::api::types::{
     check_submit_message, FetchBlobRequest, FetchMessageRequest, ListMessagesRequest,
     ListMessagesResponse, MailboxEntry, SubmitMessageResponse, UploadBlobResponse,
 };
-use api::{limits, ApiError, Endpoint};
-use axum::extract::{Path, Request, State};
-use axum::response::Response;
+use protocol::api::{ApiError, Endpoint};
 use protocol::cms::EnvelopedData;
 use protocol::keys::UserId;
-use protocol::outer::OuterEnvelope;
+use protocol::message::outer::OuterEnvelope;
 use uapkic::hash;
 
 use crate::app::SharedState;
@@ -24,7 +24,7 @@ use crate::store::{self, NewMessage, T_DUP};
 pub async fn submit(
     State(state): State<SharedState>,
     Session(caller): Session,
-    req: Der<OuterEnvelope, { limits::MAX_SUBMIT_MESSAGE_BODY }>,
+    req: Der<OuterEnvelope, { protocol::api::MAX_SUBMIT_MESSAGE_BODY }>,
 ) -> Result<Response> {
     let (checked, enveloped) = check_submit_message(&req.value)?;
     let now = state.now();
@@ -104,7 +104,7 @@ pub async fn upload_blob(
 ) -> Result<Response> {
     let blob_id = Endpoint::parse_upload_blob_path(&format!("/v1/blobs/{blob_id}"))
         .ok_or_else(Fail::rejected)?;
-    let bytes = read_body(req, api::BLOB_MEDIA_TYPE, limits::MAX_BLOB).await?;
+    let bytes = read_body(req, protocol::api::BLOB_MEDIA_TYPE, protocol::api::MAX_BLOB).await?;
     let now = state.now();
     let mut tx = state.store.begin_tx().await?;
     match store::get_blob_for_upload(&mut *tx, &blob_id, &caller, now).await? {
@@ -127,7 +127,7 @@ pub async fn list(
         state.store.get_pool(),
         &caller,
         req.value.cursor,
-        limits::MAX_LIST_ENTRIES,
+        protocol::api::MAX_LIST_ENTRIES,
         state.now(),
     )
     .await?;
@@ -135,7 +135,7 @@ pub async fn list(
     let messages = items
         .iter()
         .map(|i| MailboxEntry::new(&i.message_id, i.submitted_at))
-        .collect::<api::Result<Vec<_>>>()?;
+        .collect::<protocol::api::Result<Vec<_>>>()?;
     der_ok(&ListMessagesResponse {
         messages,
         cursor,
@@ -154,7 +154,7 @@ pub async fn fetch_message(
     let body = store::get_message_body(state.store.get_pool(), &id, &caller, state.now())
         .await?
         .ok_or_else(Fail::not_found)?;
-    Ok(bytes_ok(body, api::DER_MEDIA_TYPE))
+    Ok(bytes_ok(body, protocol::api::DER_MEDIA_TYPE))
 }
 
 /// `POST /v1/blobs/fetch`. Failure: `404 notFound` unless the blob is uploaded and declared by a
@@ -168,5 +168,5 @@ pub async fn fetch_blob(
     let blob = store::get_blob(state.store.get_pool(), &blob_id, &caller, state.now())
         .await?
         .ok_or_else(Fail::not_found)?;
-    Ok(bytes_ok(blob, api::BLOB_MEDIA_TYPE))
+    Ok(bytes_ok(blob, protocol::api::BLOB_MEDIA_TYPE))
 }

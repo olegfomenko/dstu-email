@@ -31,7 +31,7 @@ pub async fn read_body(req: Request, media_type: &str, max: usize) -> Result<Byt
 }
 
 /// One DER value of `T`, at most `MAX` bytes, no trailing bytes. `raw` keeps the bytes as received.
-pub struct Der<T, const MAX: usize = { api::limits::MAX_DER_BODY }> {
+pub struct Der<T, const MAX: usize = { protocol::api::MAX_DER_BODY }> {
     pub value: T,
     pub raw: Bytes,
 }
@@ -43,7 +43,7 @@ where
     type Rejection = Fail;
 
     async fn from_request(req: Request, _state: &SharedState) -> Result<Self> {
-        let raw = read_body(req, api::DER_MEDIA_TYPE, MAX).await?;
+        let raw = read_body(req, protocol::api::DER_MEDIA_TYPE, MAX).await?;
         let value = T::from_der(&raw).map_err(|_| Fail::rejected())?;
         Ok(Der { value, raw })
     }
@@ -62,7 +62,7 @@ impl FromRequestParts<SharedState> for Session {
             .get(header::AUTHORIZATION)
             .and_then(|v| v.to_str().ok())
             .ok_or_else(Fail::session_invalid)?;
-        let token: SessionToken = api::bearer::parse_header_value(value)?;
+        let token: SessionToken = protocol::api::parse_header_value(value)?;
         let user = token
             .verify(&state.k_session, state.now())
             .map_err(|_| Fail::session_invalid())?;
@@ -97,7 +97,7 @@ pub fn der_ok<T: Encode>(value: &T) -> Result<Response> {
     let body = value.to_der()?;
     Ok(with_headers(
         (StatusCode::OK, body).into_response(),
-        api::DER_MEDIA_TYPE,
+        protocol::api::DER_MEDIA_TYPE,
     ))
 }
 

@@ -1,13 +1,13 @@
 //! *Lookup certificates*, *CA upload certificates*, *CA upload CRL* (4.6, 5.4).
 
-use api::types::{
+use axum::extract::State;
+use axum::response::Response;
+use protocol::api::types::{
     LookupCertificatesRequest, LookupCertificatesResponse, UploadCertificatesResponse,
     UploadCrlResponse, UserCertificates,
 };
-use axum::extract::State;
-use axum::response::Response;
-use protocol::cert::Kind;
-use protocol::{crl, keys};
+use protocol::pki::cert::Kind;
+use protocol::{keys, pki::crl};
 use uapkic::dstu4145::Curve257;
 use x509_cert::crl::CertificateList;
 

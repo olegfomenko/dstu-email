@@ -1,17 +1,17 @@
-use crypto::backend::{KeyBackend, KeyUsage};
-use crypto::soft::{MemoryStore, SoftBackend};
-use crypto::KeyId;
 use der::{Decode, Encode};
 use protocol::auth::{self, AuthTbs, EncKeyBinding, SessionToken, SessionTokenBody};
-use protocol::cert::{self, Certificate, Kind, Request, TbsCertificate};
+use protocol::cms::envelope::Recipient;
+use protocol::cms::kdf::{SharedInfo, UKM_LEN};
+use protocol::cms::signed::Verified;
 use protocol::cms::{EnvelopedData, RecipientInfo, SignedData};
-use protocol::csr::CertificationRequest;
-use protocol::envelope::Recipient;
-use protocol::kdf::{SharedInfo, UKM_LEN};
-use protocol::outer::{OuterEnvelope, OuterHeader};
-use protocol::payload::Payload;
-use protocol::signed::Verified;
-use protocol::{algs, crl, keys, sig, time, Error};
+use protocol::keys::backend::{KeyBackend, KeyUsage};
+use protocol::keys::soft::{MemoryStore, SoftBackend};
+use protocol::message::outer::{OuterEnvelope, OuterHeader};
+use protocol::message::payload::Payload;
+use protocol::pki::cert::{self, Certificate, Kind, Request, TbsCertificate};
+use protocol::pki::csr::CertificationRequest;
+use protocol::KeyId;
+use protocol::{keys, pki::algs, pki::crl, pki::sig, time, Error};
 use uapkic::dstu4145::{CompressedPoint, Curve257};
 use uapkic::{drbg, hash};
 use x509_cert::ext::pkix::CrlReason;
@@ -157,7 +157,7 @@ fn spki_ski_user_id_and_base32_round_trip() {
     let (id, point) = b.generate(KeyUsage::Sign).unwrap();
     let spki = keys::spki(&point).unwrap();
     assert_eq!(keys::point_from_spki(&spki).unwrap(), point);
-    assert_eq!(keys::ski(&point).unwrap(), id);
+    assert_eq!(keys::key_id(&point).unwrap(), id);
     // subjectPublicKey content is 04 21 ‖ P, the SKI input of 4.3
     assert_eq!(spki.subject_public_key.raw_bytes()[..2], [0x04, 0x21]);
     assert_eq!(spki.subject_public_key.unused_bits(), 0);
@@ -372,7 +372,7 @@ fn send(sender: &mut User, recipients: &[&User], body: &str) -> Sent {
     let ed = EnvelopedData::seal(
         &mut sender.backend,
         &recips,
-        protocol::oid::ID_SIGNED_DATA,
+        protocol::pki::algs::ID_SIGNED_DATA,
         &sd_der,
         &cek,
         &iv,
@@ -396,7 +396,7 @@ fn receive(me: &mut User, ca: &Certificate, envelope_der: &[u8]) -> protocol::Re
         &mut me.backend,
         &curve,
         &me.enc_key,
-        protocol::oid::ID_SIGNED_DATA,
+        protocol::pki::algs::ID_SIGNED_DATA,
     )?;
     let sd = SignedData::from_der(&sd_der)?;
     let v = sd.verify(&mut curve, ca, NOW)?;
@@ -463,7 +463,7 @@ fn tampering_with_the_envelope_is_detected() {
             &mut bob.backend,
             &curve,
             &bob.enc_key,
-            protocol::oid::ID_SIGNED_DATA,
+            protocol::pki::algs::ID_SIGNED_DATA,
         )
         .unwrap();
     let outcome = SignedData::from_der(&sd_der)
@@ -489,7 +489,7 @@ fn tampering_with_the_envelope_is_detected() {
             &mut bob.backend,
             &curve,
             &bob.enc_key,
-            protocol::oid::ID_SIGNED_DATA
+            protocol::pki::algs::ID_SIGNED_DATA
         )
         .is_err());
 
@@ -549,7 +549,7 @@ fn payload_header_mismatch_is_detected() {
             &mut bob.backend,
             &curve,
             &bob.enc_key,
-            protocol::oid::ID_SIGNED_DATA,
+            protocol::pki::algs::ID_SIGNED_DATA,
         )
         .unwrap();
     let sd = SignedData::from_der(&sd_der).unwrap();
@@ -636,7 +636,7 @@ fn real_dstu_certificate_carries_a_valid_point_in_our_encoding() {
     let spki = cert.tbs_certificate().subject_public_key_info();
     let point = keys::point_from_bit_string(&spki.subject_public_key).unwrap();
     let curve = Curve257::new().unwrap();
-    let q = crypto::point::validate(&curve, &point).unwrap();
+    let q = protocol::keys::point::validate(&curve, &point).unwrap();
     assert_eq!(curve.compress(&q).unwrap(), point);
     assert!(matches!(
         keys::point_from_spki(spki),
@@ -679,7 +679,7 @@ fn our_cms_and_certificate_encodings_are_read_by_rustcrypto_identically() {
             &mut bob.backend,
             &curve,
             &bob.enc_key,
-            protocol::oid::ID_SIGNED_DATA,
+            protocol::pki::algs::ID_SIGNED_DATA,
         )
         .unwrap();
     let sd = cms::signed_data::SignedData::from_der(&sd_der).unwrap();

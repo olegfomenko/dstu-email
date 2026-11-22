@@ -6,14 +6,14 @@ use der::{Encode, Sequence};
 use spki::SubjectPublicKeyInfoOwned as SubjectPublicKeyInfo;
 use uapkic::hash;
 
-use crypto::backend::KeyBackend;
-use crypto::KeyId;
+use crate::keys::backend::KeyBackend;
+use crate::KeyId;
 use uapkic::dstu4145::{Curve257, Signature};
 
-use crate::cert::Certificate;
 use crate::error::{require, Result};
 use crate::keys::{self, UserId};
-use crate::sig;
+use crate::pki::cert::Certificate;
+use crate::pki::sig;
 use crate::time::UnixSeconds;
 
 pub const AUTH_CONTEXT: &str = "MAIL-AUTH-v1";
@@ -170,9 +170,9 @@ impl Challenge {
     }
 
     /// The server's checks 1 and 3 of 5.5: `now − issuedAt ≤ 60 s`, and the signature over
-    /// `AuthTBS` rebuilt from the server's own values with the public point of `cert_sig`, which the
-    /// server has already validated against `CA_root` and the directory (check 2). That the nonce was
-    /// issued and is unused is the server's own bookkeeping.
+    /// `AuthTBS` rebuilt from the server's own values with the public point of `cert_sig`, which
+    /// the server has already validated against `CA_root` and the directory (check 2). That the
+    /// nonce was issued and is unused is the server's own bookkeeping.
     pub fn verify_response(
         &self,
         curve: &mut Curve257,

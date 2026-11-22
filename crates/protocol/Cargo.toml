@@ -2,16 +2,26 @@
 name = "protocol"
 version = "0.1.0"
 edition = "2021"
-description = "DER structures and client-side logic of the protocol: certificates, CMS, payload, authentication"
+description = "Everything the server and the clients share: the key backend trait with its software store, KDF and point validation, the DER structures and flows of the protocol, and the MailApi types"
+
+[features]
+# The UniFFI surface for the Kotlin apps (`ffi.rs`) and the `uniffi-bindgen` binary.
+ffi = ["dep:uniffi"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+required-features = ["ffi"]
 
 [dependencies]
 uapkic = { path = "../uapkic" }
-crypto = { path = "../crypto" }
+uniffi = { version = "0.32", features = ["cli"], optional = true }
 der = { version = "0.8", features = ["alloc", "derive", "oid", "std"] }
 spki = { version = "0.8", features = ["alloc"] }
 x509-cert = { version = "0.3", default-features = false, features = ["hazmat"] }
 const-oid = { version = "0.10", features = ["db"] }
 thiserror = "2"
+base64ct = { version = "1", features = ["alloc"] }
 zeroize = { version = "1", features = ["derive"] }
 
 [dev-dependencies]

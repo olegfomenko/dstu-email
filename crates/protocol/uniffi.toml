@@ -1,0 +1,3 @@
+[bindings.kotlin]
+package_name = "ua.messenger.protocol"
+cdylib_name = "protocol"

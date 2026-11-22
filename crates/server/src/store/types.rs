@@ -1,8 +1,8 @@
 //! The entities of the store: what the handlers hand in and the rows the statements return.
 
 use der::Error as DerError;
-use protocol::cert::Certificate;
 use protocol::keys::{BlobId, MessageId, UserId};
+use protocol::pki::cert::Certificate;
 use protocol::time::{UnixSeconds, SKEW_SECS, TTL_SECS};
 
 /// `T_dup = TTL + skew` (5.12.1): how long a message row is kept after submission; it is readable

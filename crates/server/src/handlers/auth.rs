@@ -1,12 +1,12 @@
 //! *Get challenge* and *Submit auth response* (5.5).
 
-use api::types::{
-    AuthenticateRequest, AuthenticateResponse, GetChallengeRequest, GetChallengeResponse,
-};
 use axum::extract::{Extension, State};
 use axum::response::Response;
+use protocol::api::types::{
+    AuthenticateRequest, AuthenticateResponse, GetChallengeRequest, GetChallengeResponse,
+};
 use protocol::auth::{Challenge, SessionToken, SessionTokenBody, CHALLENGE_VALIDITY_SECS};
-use protocol::cert::Kind;
+use protocol::pki::cert::Kind;
 use uapkic::drbg;
 use uapkic::dstu4145::Curve257;
 

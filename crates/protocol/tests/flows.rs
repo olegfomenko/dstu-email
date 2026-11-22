@@ -2,16 +2,16 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crypto::backend::{KeyBackend, KeyUsage};
-use crypto::soft::{MemoryStore, SoftBackend};
-use crypto::KeyId;
 use der::Encode;
 use protocol::auth::Challenge;
-use protocol::cert::{self, Certificate, Kind, Request, TbsCertificate};
+use protocol::keys::backend::{KeyBackend, KeyUsage};
+use protocol::keys::soft::{MemoryStore, SoftBackend};
 use protocol::keys::{MessageId, UserId};
-use protocol::receive::{self, Directory, Failure, Receiver, Seen, Unreachable};
-use protocol::registration::{Applicant, Pop, UserKeys};
-use protocol::send::{self, Attachment, Draft, Lookup, Sender};
+use protocol::message::receive::{self, Directory, Failure, Receiver, Seen, Unreachable};
+use protocol::message::send::{self, Attachment, Draft, Lookup, Sender};
+use protocol::pki::cert::{self, Certificate, Kind, Request, TbsCertificate};
+use protocol::pki::registration::{Applicant, Pop, UserKeys};
+use protocol::KeyId;
 use protocol::{time, Error};
 use uapkic::dstu4145::Curve257;
 

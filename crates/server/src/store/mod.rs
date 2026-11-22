@@ -11,8 +11,8 @@ mod types;
 
 use der::{Decode, Encode};
 use protocol::auth::CHALLENGE_VALIDITY_SECS;
-use protocol::cert::Certificate;
 use protocol::keys::{BlobId, MessageId, UserId};
+use protocol::pki::cert::Certificate;
 use protocol::time::{UnixSeconds, TTL_SECS};
 use sqlx::postgres::{PgPool, PgPoolOptions, PgRow, PgTransaction};
 use sqlx::{PgExecutor, Row};
