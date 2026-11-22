@@ -17,10 +17,17 @@ pub const DER_MEDIA_TYPE: &str = "application/x-der";
 /// Media type of blob bodies (transport rule 4).
 pub const BLOB_MEDIA_TYPE: &str = "application/octet-stream";
 
-// ---- The fixed limits of API v1 (transport rule 9) ----
+// ---- The fixed limits of API v1 (transport rules 9 and 10) ----
+
+/// What one user may keep stored at once: bodies of submitted messages and uploaded blobs.
+pub const USER_QUOTA: u64 = 1 << 30;
+/// Operations without a session per client IP address per minute.
+pub const ANONYMOUS_PER_MINUTE: u32 = 60;
 
 /// DER body of *Submit message*.
 pub const MAX_SUBMIT_MESSAGE_BODY: usize = 1 << 20;
+/// DER body of *CA upload CRL*, which is complete with every revocation so far.
+pub const MAX_CRL_BODY: usize = 4 << 20;
 /// Every other DER request body.
 pub const MAX_DER_BODY: usize = 64 << 10;
 /// A blob.
@@ -160,6 +167,7 @@ impl Endpoint {
         match self {
             Endpoint::SubmitMessage => self::MAX_SUBMIT_MESSAGE_BODY,
             Endpoint::UploadBlob => self::MAX_BLOB,
+            Endpoint::UploadCrl => self::MAX_CRL_BODY,
             _ => self::MAX_DER_BODY,
         }
     }

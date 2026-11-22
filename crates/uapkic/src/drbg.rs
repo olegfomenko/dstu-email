@@ -18,9 +18,11 @@ pub fn fill(out: &mut [u8]) -> Result<()> {
     let mut ba = Ba::zeroed(out.len())?;
     // SAFETY: `ba` is a live ByteArray of `out.len()` bytes.
     check(unsafe { sys::drbg_random(ba.as_mut_ptr()) })?;
-    let v = ba.to_vec();
-    out.copy_from_slice(&v);
-    Ok(())
+    ba.with_slice(|s| {
+        crate::error::expect_len("drbg output", out.len(), s.len())?;
+        out.copy_from_slice(s);
+        Ok(())
+    })
 }
 
 /// Returns `n` random bytes.

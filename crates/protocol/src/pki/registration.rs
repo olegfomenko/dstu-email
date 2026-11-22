@@ -148,6 +148,7 @@ impl Applicant {
         )?;
         let pk_enc = keys::point_from_spki(&binding.enc_key)?;
         point::validate(curve, &pk_enc)?;
+        require(pk_enc != pk_sig, "SK_enc is SK_sig (4.1)")?;
         sig::verify(curve, &pk_sig, &binding.to_der()?, binding_signature)?;
         Ok(Applicant {
             subject,

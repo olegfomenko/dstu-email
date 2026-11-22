@@ -298,3 +298,29 @@ fn drbg_produces_distinct_output_and_reseeds() {
     let c: [u8; 16] = drbg::random_array().unwrap();
     assert_ne!(c, [0u8; 16]);
 }
+
+#[test]
+fn pbkdf2_kupyna256_is_deterministic_and_input_bound() {
+    use uapkic::pbkdf::pbkdf2_kupyna256;
+    let a = pbkdf2_kupyna256("correct horse", b"salt-0123456789", 10).unwrap();
+    assert_eq!(
+        a,
+        pbkdf2_kupyna256("correct horse", b"salt-0123456789", 10).unwrap()
+    );
+    assert_ne!(
+        a,
+        pbkdf2_kupyna256("correct horsf", b"salt-0123456789", 10).unwrap()
+    );
+    assert_ne!(
+        a,
+        pbkdf2_kupyna256("correct horse", b"salt-0123456788", 10).unwrap()
+    );
+    assert_ne!(
+        a,
+        pbkdf2_kupyna256("correct horse", b"salt-0123456789", 11).unwrap()
+    );
+    assert_eq!(
+        pbkdf2_kupyna256("a\0b", b"salt", 1),
+        Err(uapkic::Error::Passphrase)
+    );
+}

@@ -6,7 +6,7 @@ import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 
 fun main() {
-    // A packaged app carries libclient.dylib in its resources directory; development runs point
+    // A packaged app carries libprotocol.dylib in its resources directory; development runs point
     // JNA at the workspace's target directory through the Gradle configuration instead.
     System.getProperty("compose.application.resources.dir")?.let {
         System.setProperty("jna.library.path", it)

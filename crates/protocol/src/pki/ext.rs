@@ -37,6 +37,18 @@ pub fn only(exts: &Extensions, allowed: &[ObjectIdentifier]) -> Result<()> {
     )
 }
 
+/// Every extension listed in `flags` carries the `critical` flag given with it (4.2, 5.4).
+pub fn criticality(exts: &Extensions, flags: &[(ObjectIdentifier, bool)]) -> Result<()> {
+    require(
+        exts.iter().all(|e| {
+            flags
+                .iter()
+                .all(|(oid, c)| e.extn_id != *oid || e.critical == *c)
+        }),
+        "extension criticality",
+    )
+}
+
 /// An `Extension` carrying the DER of `value` under `T::OID`.
 pub fn make<T: Encode + AssociatedOid>(critical: bool, value: &T) -> Result<Extension> {
     Ok(Extension {

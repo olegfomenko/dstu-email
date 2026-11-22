@@ -50,6 +50,7 @@ fn main() {
         .allowlist_function("key_wrap_.*")
         .allowlist_function("key_unwrap_.*")
         .allowlist_function("drbg_.*")
+        .allowlist_function("pbkdf2")
         .allowlist_type("ByteArray")
         .allowlist_type("EcCtx")
         .allowlist_type("EcParamsId")

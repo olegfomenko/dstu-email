@@ -22,7 +22,8 @@ pub fn validate(curve: &Curve257, compressed: &CompressedPoint) -> Result<Point>
         .decompress(compressed)
         .map_err(|_| Error::InvalidPoint(PointRejection::NotOnCurve))?;
     if p.x.iter().all(|&b| b == 0) {
-        return Err(Error::InvalidPoint(PointRejection::Infinity));
+        // x = 0 is the point of order 2, (0, √b)
+        return Err(Error::InvalidPoint(PointRejection::SmallSubgroup));
     }
     match curve.check_public_key(&p) {
         Ok(()) => Ok(p),

@@ -1,11 +1,14 @@
 # Server database
 
-The Postgres schema of the server (`crates/server/migrations/0001_init.sql`), as the `store` module uses it:
+The Postgres schema of the server (`crates/server/migrations/`), as the `store` module uses it:
 one statement per function, run on the pool for a read or inside one transaction for a write operation, with the
 handler deciding from what each statement reports. Uniqueness is decided by the primary keys: an insert runs
 `ON CONFLICT DO NOTHING` and reports whether the row went in, the CRL insert is guarded by its number, and the one
 row read before it is written, a declared blob, is row-locked with `FOR UPDATE`. Two concurrent requests about the
-same message, blob, user or CRL therefore cannot both pass a uniqueness check without any advisory lock. Times
+same message, blob, user or CRL therefore cannot both pass a uniqueness check. Two table locks order what keys
+alone cannot: submits and blob uploads, which make messages visible, take `messages` in `SHARE ROW EXCLUSIVE`
+mode, so cursor values commit in the order they are taken; CRL and certificate uploads take `crls` in that mode, so
+CRL numbers increase in commit order and an upload sees every serial of a CRL applied before it. Times
 are Unix seconds (`BIGINT`); identifiers, serials and certificates are raw bytes (`BYTEA`).
 
 ## Abbreviations
@@ -34,6 +37,7 @@ erDiagram
         bytea serial_enc "serial of Cert_enc"
         bytea ski_enc "SKI of Cert_enc; matched against rid on submission"
         bigint revoked_by FK "NULL while listed; never deleted"
+        bigint not_after "earlier notAfter of the pair; listed only before it"
     }
     revoked_serials {
         bytea serial PK "every serial of every applied CRL"
@@ -50,7 +54,7 @@ erDiagram
         bytea body "OuterEnvelope DER as received"
         bytea body_hash "Kupyna-256 of the body"
         bigint submitted_at "readable for TTL, kept for T_dup"
-        bigserial cursor UK "global mailbox order"
+        bigint cursor UK "NULL until visible; then the next value, the mailbox order"
     }
     message_recipients {
         bytea message_id PK, FK
@@ -80,8 +84,9 @@ store enforces in SQL without a constraint, because the two sides have different
 - `crls`: one row per applied CRL with its `cRLNumber` and when it was applied. The last applied number is the
   greatest; a CRL whose number is not greater answers `409 staleCrl`.
 - `users`: one row per user ever listed: the pair `Cert_sig`/`Cert_enc` as DER, the display name, the two serial
-  numbers so a CRL can find the user by serial without parsing certificates, and `revoked_by`. A user is *listed*
-  while `revoked_by` is `NULL`. A CRL sets it to its number instead of deleting the row, so the same `UserID` can
+  numbers so a CRL can find the user by serial without parsing certificates, `revoked_by`, and `not_after`, the
+  earlier `notAfter` of the pair. A user is *listed* while `revoked_by` is `NULL` and `not_after` is in the future
+  (4.6); sessions, lookups and the recipient check see listed users only. A CRL sets it to its number instead of deleting the row, so the same `UserID` can
   never be listed again (`409 certificateRevoked`) and the server keeps which CRL removed whom.
 - `revoked_serials`: every serial of every applied CRL with the CRL that carried it, whether or not a listed user
   held it. An upload whose pair carries a revoked serial is refused even though the user id is new.
@@ -90,15 +95,18 @@ store enforces in SQL without a constraint, because the two sides have different
 
 - `nonces`: challenge nonces with the user they were issued to and the issue time. *Submit auth response* deletes
   the row in the same statement it reads it (`DELETE ... RETURNING`), so a nonce is used exactly once whatever the
-  outcome. Rows older than the challenge validity are swept by every operation.
+  outcome. Rows older than the challenge validity are swept every minute.
 
 ### Messages (5.6, 5.7)
 
-- `messages`: the stored `OuterEnvelope`, exactly the bytes received, its Kupyna-256 hash, and a `BIGSERIAL`
-  cursor that gives the global order *List new messages* pages through. A row is readable for TTL and kept for
+- `messages`: the stored `OuterEnvelope`, exactly the bytes received, its Kupyna-256 hash, and the cursor that
+  gives the order *List new messages* pages through. The cursor is `NULL` until the message is visible (at submit
+  without blobs, else at its last blob upload) and then takes the next value of `messages_cursor_seq`, so a
+  recipient's cursor never passes a message that is not visible yet. The bodies and blobs of a submitter's
+  unexpired messages count against their 1 GiB quota. A row is readable for TTL and kept for
   `T_dup`: in the 5 minutes between, it only holds the id for the duplicate check. The row decides `409 duplicate`
   versus a transparent retry: the same submitter with the same hash is answered with the original `submitted_at`,
-  anyone else or another body is a duplicate. Rows older than `T_dup` are swept by every operation.
+  anyone else or another body is a duplicate. Rows older than `T_dup` are swept every minute.
 - `message_recipients`: the `UserID`s of `OuterHeader.recipients`; the index on `user_id` is what makes a mailbox
   query a lookup. Not a foreign key to `users` on purpose: recipients are checked against the directory at submit
   time (`404 recipientUnknown`), and a recipient removed later keeps the message until it expires.
@@ -126,7 +134,3 @@ server runs it every minute from a background task, deleting messages older than
 nonces past the challenge validity. A submit that meets a message row older than `T_dup` the sweep has not reached
 treats the id as free, deletes the row and stores the new message.
 
-One race is not closed by the keys: an upload of a pair whose serial is in a CRL being applied at the same instant
-can read `revoked_serials` before the CRL's rows land and list the user after the CRL's `UPDATE` ran. The next
-CRL, which carries the serial again, revokes the user; a CA client that uploads one thing at a time never triggers
-it.

@@ -1,5 +1,6 @@
 //! *Submit message*, *Upload blob*, *List new messages*, *Fetch message*, *Fetch blob* (5.6, 5.7).
 
+use axum::extract::rejection::PathRejection;
 use axum::extract::{Path, Request, State};
 use axum::response::Response;
 use protocol::api::types::{
@@ -38,6 +39,8 @@ pub async fn submit(
         submitted_at: now,
     };
     let mut tx = state.store.begin_tx().await?;
+    // submits run one at a time, so cursor values commit in the order they are taken
+    store::lock_mailboxes(&mut *tx).await?;
     if !store::insert_message(&mut *tx, &message).await? {
         let taken = store::get_message(&mut *tx, &message.id)
             .await?
@@ -54,14 +57,22 @@ pub async fn submit(
                 taken.submitted_at,
             )?);
         } else {
-            // a duplicate from another submitter is a security event for the operator's log
+            if taken.submitter != caller {
+                // a security event (5.6): the operator's log gets both submitters
+                crate::log!(
+                    "security: messageId {} submitted by {} was resubmitted by {}",
+                    hex(&message.id),
+                    hex(&taken.submitter),
+                    hex(&caller),
+                );
+            }
             return Err(Fail::duplicate());
         }
     }
     if !message.recipients.contains(&caller) {
         return Err(Fail::not_recipient());
     }
-    let listed = store::get_enc_skis(&mut *tx, &message.recipients).await?;
+    let listed = store::get_enc_skis(&mut *tx, &message.recipients, now).await?;
     let unknown: Vec<_> = message
         .recipients
         .iter()
@@ -72,10 +83,17 @@ pub async fn submit(
         return Err(Fail(ApiError::recipient_unknown(&unknown)?));
     }
     check_recipient_entries(&enveloped, &listed)?;
+    // the new body is in the transaction already, so it is counted
+    if store::stored_bytes(&mut *tx, &caller, now).await? > protocol::api::USER_QUOTA {
+        return Err(Fail::quota_exceeded());
+    }
     store::insert_recipients(&mut *tx, &message.id, &message.recipients).await?;
-    store::insert_blobs(&mut *tx, &message.id, &message.blob_ids).await?;
+    if !store::insert_blobs(&mut *tx, &message.id, &message.blob_ids).await? {
+        return Err(Fail::duplicate()); // a blobId another message declares
+    }
+    store::set_visible(&mut *tx, &message.id).await?;
     tx.commit().await?;
-    der_ok(&SubmitMessageResponse::new(&message.id, now)?)
+    der_ok(&SubmitMessageResponse::new(&message.id, now).map_err(|_| Fail::unknown_status())?)
 }
 
 /// The rule of 5.7 the directory enforces: one recipient entry per listed `UserID`, its `rid` the
@@ -99,22 +117,40 @@ fn check_recipient_entries(enveloped: &EnvelopedData, listed: &[(UserId, Vec<u8>
 pub async fn upload_blob(
     State(state): State<SharedState>,
     Session(caller): Session,
-    Path(blob_id): Path<String>,
+    path: std::result::Result<Path<String>, PathRejection>,
     req: Request,
 ) -> Result<Response> {
+    let Path(blob_id) = path.map_err(|_| Fail::rejected())?;
     let blob_id = Endpoint::parse_upload_blob_path(&format!("/v1/blobs/{blob_id}"))
         .ok_or_else(Fail::rejected)?;
+    let _slot = state
+        .blob_slots
+        .acquire()
+        .await
+        .map_err(|_| Fail::unknown_status())?;
     let bytes = read_body(req, protocol::api::BLOB_MEDIA_TYPE, protocol::api::MAX_BLOB).await?;
     let now = state.now();
     let mut tx = state.store.begin_tx().await?;
+    // the last blob makes its message visible, which takes a cursor value (see `submit`)
+    store::lock_mailboxes(&mut *tx).await?;
     match store::get_blob_for_upload(&mut *tx, &blob_id, &caller, now).await? {
         None => return Err(Fail(ApiError::blob_unknown(&blob_id)?)),
-        Some(Some(existing)) if existing != bytes => return Err(Fail::duplicate()),
-        Some(Some(_)) => {}
-        Some(None) => store::set_blob_data(&mut *tx, &blob_id, &bytes).await?,
+        Some((_, Some(existing))) if existing != bytes => return Err(Fail::duplicate()),
+        Some((_, Some(_))) => {}
+        Some((message_id, None)) => {
+            let stored = store::stored_bytes(&mut *tx, &caller, now).await?;
+            if stored + bytes.len() as u64 > protocol::api::USER_QUOTA {
+                return Err(Fail::quota_exceeded());
+            }
+            store::set_blob_data(&mut *tx, &blob_id, &bytes).await?;
+            store::set_visible(&mut *tx, &message_id).await?;
+        }
     }
     tx.commit().await?;
-    der_ok(&UploadBlobResponse::new(&blob_id, bytes.len() as u64)?)
+    der_ok(
+        &UploadBlobResponse::new(&blob_id, bytes.len() as u64)
+            .map_err(|_| Fail::unknown_status())?,
+    )
 }
 
 /// `POST /v1/messages/list`. No failures beyond the transport rules.
@@ -135,7 +171,8 @@ pub async fn list(
     let messages = items
         .iter()
         .map(|i| MailboxEntry::new(&i.message_id, i.submitted_at))
-        .collect::<protocol::api::Result<Vec<_>>>()?;
+        .collect::<protocol::api::Result<Vec<_>>>()
+        .map_err(|_| Fail::unknown_status())?;
     der_ok(&ListMessagesResponse {
         messages,
         cursor,
@@ -165,8 +202,17 @@ pub async fn fetch_blob(
     req: Der<FetchBlobRequest>,
 ) -> Result<Response> {
     let blob_id = req.value.blob_id()?;
+    let _slot = state
+        .blob_slots
+        .acquire()
+        .await
+        .map_err(|_| Fail::unknown_status())?;
     let blob = store::get_blob(state.store.get_pool(), &blob_id, &caller, state.now())
         .await?
         .ok_or_else(Fail::not_found)?;
     Ok(bytes_ok(blob, protocol::api::BLOB_MEDIA_TYPE))
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }

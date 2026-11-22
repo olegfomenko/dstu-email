@@ -21,6 +21,7 @@ pub mod dstu4145;
 mod error;
 pub mod hash;
 pub mod kalyna;
+pub mod pbkdf;
 pub mod selftest;
 mod sys;
 pub mod wrap;

@@ -74,10 +74,8 @@ impl Curve257 {
         let mut d = Out::new();
         // SAFETY: context live; library allocates into `d`.
         check(unsafe { sys::dstu4145_generate_privkey(self.ctx, d.slot()) })?;
-        fixed::<SCALAR_LEN>(
-            &d.take("dstu4145_generate_privkey")?.to_vec(),
-            "private key",
-        )
+        d.take("dstu4145_generate_privkey")?
+            .with_slice(|s| fixed::<SCALAR_LEN>(s, "private key"))
     }
 
     /// The public point `Q = -d·P` of `d`, both coordinates.
@@ -122,15 +120,27 @@ impl Curve257 {
     pub fn sign(&mut self, d: &PrivateKey, digest: &[u8; 32]) -> Result<Signature> {
         // The generic `ec_*` layer of uapkic takes scalars and coordinates big-endian, while the
         // `dstu4145_*` layer and this API are little-endian; convert at the boundary.
-        let d = Ba::from_slice(&rev(d))?;
+        let d = secret_ba(d)?;
         let h = Ba::from_slice(digest)?;
         let (mut r, mut s) = (Out::new(), Out::new());
-        // SAFETY: the context is live and exclusively borrowed; `ec_init_sign` installs the key for the
-        // following `dstu4145_sign`.
-        unsafe {
-            check(sys::ec_init_sign(self.ctx, d.as_ptr()))?;
-            check(sys::dstu4145_sign(self.ctx, h.as_ptr(), r.slot(), s.slot()))?;
+        // `ec_init_sign` keeps the key in the context until it is freed, so the signature is made on
+        // a fresh context that replaces this one; freeing the old one wipes the key.
+        // SAFETY: allocation of the standard parameter set; checked for null.
+        let fresh =
+            unsafe { sys::ec_alloc_default(sys::EcParamsId::EC_PARAMS_ID_DSTU4145_M257_PB) };
+        if fresh.is_null() {
+            return Err(Error::Null("ec_alloc_default"));
         }
+        let used = std::mem::replace(&mut self.ctx, fresh);
+        // SAFETY: `used` is live and owned here; `ec_init_sign` installs the key for the following
+        // `dstu4145_sign`; `ec_free` releases `used` exactly once, wiping the key, whatever the result.
+        let signed = unsafe {
+            check(sys::ec_init_sign(used, d.as_ptr()))
+                .and_then(|()| check(sys::dstu4145_sign(used, h.as_ptr(), r.slot(), s.slot())))
+        };
+        // SAFETY: as above.
+        unsafe { sys::ec_free(used) };
+        signed?;
         let r = fixed::<SCALAR_LEN>(&r.take("r")?.to_vec(), "r")?;
         let s = fixed::<SCALAR_LEN>(&s.take("s")?.to_vec(), "s")?;
         let mut sig = [0u8; SIG_LEN];
@@ -163,7 +173,7 @@ impl Curve257 {
     pub fn ecdh_cofactor(&self, d: &PrivateKey, q: &Point) -> Result<[u8; FIELD_LEN]> {
         // `ec_dh` takes `d`, `qx`, `qy` big-endian and returns `zx`, `zy` big-endian (it swaps its
         // little-endian internals on the way out); this API stays little-endian on both sides.
-        let d = Ba::from_slice(&rev(d))?;
+        let d = secret_ba(d)?;
         let (qx, qy) = (Ba::from_slice(&rev(&q.x))?, Ba::from_slice(&rev(&q.y))?);
         let (mut zx, mut zy) = (Out::new(), Out::new());
         // SAFETY: pointers live; `with_cofactor = true` selects the cofactor variant.
@@ -179,8 +189,8 @@ impl Curve257 {
             )
         })?;
         let _zy = zy.take("zy")?;
-        let zx_be = zx.take("zx")?.to_vec();
-        fixed::<FIELD_LEN>(&rev(&zx_be), "Z.x")
+        zx.take("zx")?
+            .with_slice(|s| fixed_rev::<FIELD_LEN>(s, "Z.x"))
     }
 
     /// The library's public key check, DSTU 4145 §10.1: `Q ≠ O`, coordinates in the field, `Q` on the
@@ -198,7 +208,7 @@ impl Curve257 {
     /// point at infinity, which the library reports as `RET_INVALID_PARAM`.
     pub fn multiply(&self, k: &PrivateKey, q: &Point) -> Result<Point> {
         const RET_INVALID_PARAM: i32 = sys::RET_INVALID_PARAM as i32;
-        let k = Ba::from_slice(&rev(k))?;
+        let k = secret_ba(k)?;
         let (qx, qy) = (Ba::from_slice(&rev(&q.x))?, Ba::from_slice(&rev(&q.y))?);
         let (mut zx, mut zy) = (Out::new(), Out::new());
         // SAFETY: as in `ecdh_cofactor`, with `with_cofactor = false`.
@@ -217,11 +227,13 @@ impl Curve257 {
             return Err(Error::Infinity);
         }
         check(code)?;
-        let x_be = zx.take("zx")?.to_vec();
-        let y_be = zy.take("zy")?.to_vec();
         Ok(Point {
-            x: fixed::<FIELD_LEN>(&rev(&x_be), "kQ.x")?,
-            y: fixed::<FIELD_LEN>(&rev(&y_be), "kQ.y")?,
+            x: zx
+                .take("zx")?
+                .with_slice(|s| fixed_rev::<FIELD_LEN>(s, "kQ.x"))?,
+            y: zy
+                .take("zy")?
+                .with_slice(|s| fixed_rev::<FIELD_LEN>(s, "kQ.y"))?,
         })
     }
 }
@@ -233,7 +245,37 @@ impl Drop for Curve257 {
     }
 }
 
-/// Reverses the byte order (little-endian <-> big-endian).
+/// A scalar reversed to big-endian in a library `ByteArray` (wiped when freed); the stack copy
+/// used on the way is wiped here.
+fn secret_ba(d: &PrivateKey) -> Result<Ba> {
+    let mut be = *d;
+    be.reverse();
+    let ba = Ba::from_slice(&be);
+    crate::ba::wipe(&mut be);
+    ba
+}
+
+/// A big-endian value the library returned, as `N` bytes little-endian, without a heap copy: as
+/// [`fixed`] over the reversed bytes.
+fn fixed_rev<const N: usize>(be: &[u8], what: &'static str) -> Result<[u8; N]> {
+    let mut out = [0u8; N];
+    for (i, b) in be.iter().rev().enumerate() {
+        match out.get_mut(i) {
+            Some(o) => *o = *b,
+            None if *b == 0 => {}
+            None => {
+                return Err(Error::BadLength {
+                    what,
+                    expected: N,
+                    got: be.len(),
+                })
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Reverses the byte order (little-endian <-> big-endian) of a public value.
 fn rev(v: &[u8]) -> Vec<u8> {
     let mut out = v.to_vec();
     out.reverse();

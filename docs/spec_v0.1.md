@@ -392,7 +392,8 @@ flowchart LR
 ### 5.1.1 Time
 
 All time checks use a clock synchronized with the server (the client keeps an offset obtained during authentication,
-[5.5](#55-authentication)). All times are UTC.
+[5.5](#55-authentication)). All times are UTC. The client refuses an offset larger than the maximum of
+[5.12.1](#5121-sizes-and-times).
 
 ## 5.2 Token interface (PKCS #11)
 
@@ -1872,7 +1873,8 @@ REJECTED ([5.8.1](#581-verification-order)), the recipient is not sent to, or th
 | `K_session` (token MAC key)             | 32 B, server DRBG       |
 | `SessionTokenBody.nonce`                | 16 B random             |
 | `SessionToken.mac`                      | 32 B (Kupyna-256-KMAC)  |
-| Clock skew tolerance                    | 5 min                   |w
+| Clock skew tolerance                    | 5 min                   |
+| Maximum clock offset from the server    | 1 h                     |
 | `T_dir` (max age of a directory lookup) | TBD                     |
 | `T_dup` (duplicate `messageId` window)  | TTL + skew (24 h 5 min) |
 | CEK / attachment key                    | 32 B (Kalyna-256/256)   |

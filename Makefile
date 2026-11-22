@@ -1,20 +1,26 @@
-# Development stack over docker compose. Only docker is needed on the host: the server image carries
-# the binaries, openssl and the env preparation script. `make ca-app` builds the macOS CA app on the
-# host instead and needs the toolchain listed in the README.
+# Development stack over docker compose. Only docker is needed on the host: the server image
+# carries the binaries, openssl and the env preparation script. `make apps` builds the macOS apps
+# on the host instead and needs the toolchain listed in the README.
 #
 #   make env      write ./env/mail-server.toml; ca_root.der, tls-cert.pem and tls-key.pem must be
 #                 there first: the CA app exports them ("Export server files")
 #   make up       build the image, prepare the env, start Postgres and the server
 #   make down     stop the stack (the database volume stays; `make clean` removes everything)
 #   make logs     follow the server log
-#   make ca-app   build the CA app: apps/build/compose/binaries/main/{app,dmg}
+#   make ca-app   build the CA app and open its disk image (apps/ca/build/UA Messenger CA.dmg) to
+#                 install it
+#   make user-app the same for the user app (apps/user/build/UA Messenger.dmg)
+#   make apps     both
 #
 # Variables: LISTEN (host address:port, default 127.0.0.1:8443).
 
 COMPOSE ?= docker compose
 ENV_DIR  = env
+# The apps build on a JDK 25 registered with macOS (for example `brew install --cask corretto@25`);
+# without one, JAVA_HOME as set is used.
+JDK25 := $(shell /usr/libexec/java_home -F -v 25 2>/dev/null)
 
-.PHONY: build env up down logs clean ca-app
+.PHONY: build env up down logs clean apps ca-app user-app rust-lib
 
 build:
 	$(COMPOSE) build server
@@ -37,7 +43,25 @@ clean:
 	$(COMPOSE) down -v
 	rm -rf $(ENV_DIR)
 
-# The Rust library and the Kotlin bindings first, then the app bundle and its disk image.
-ca-app:
+# The Rust library and the Kotlin bindings first, then the app's bundle and disk image.
+ifneq ($(JDK25),)
+ca-app user-app apps rust-lib: export JAVA_HOME := $(JDK25)
+endif
+
+rust-lib:
 	apps/scripts/build-rust.sh
-	cd apps && ./gradlew packageDmg
+
+# Each app is built as a bundle, then its disk image opens in Finder: drag the app into
+# Applications to install it.
+CA_APP   = apps/ca/build/compose/binaries/main/app/UA Messenger CA.app
+USER_APP = apps/user/build/compose/binaries/main/app/UA Messenger.app
+
+ca-app: rust-lib
+	cd apps && ./gradlew :ca:createDistributable
+	apps/scripts/install.sh "$(CA_APP)" "apps/ca/build/UA Messenger CA.dmg"
+
+user-app: rust-lib
+	cd apps && ./gradlew :user:createDistributable
+	apps/scripts/install.sh "$(USER_APP)" "apps/user/build/UA Messenger.dmg"
+
+apps: ca-app user-app

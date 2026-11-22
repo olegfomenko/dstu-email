@@ -3,13 +3,16 @@
 //! a weak token generator cannot lower the entropy of message ids, CEKs, IVs and UKMs below the
 //! host's.
 
+use zeroize::Zeroizing;
+
 use crate::error::{Error, Result};
 use crate::keys::backend::KeyBackend;
 use uapkic::drbg;
 
-/// `n` bytes combined from `backend.random` and the host DRBG.
-pub fn combined(backend: &mut dyn KeyBackend, n: usize) -> Result<Vec<u8>> {
-    let mut out = backend.random(n)?;
+/// `n` bytes combined from `backend.random` and the host DRBG; wiped when dropped, since they
+/// become CEKs and attachment keys.
+pub fn combined(backend: &mut dyn KeyBackend, n: usize) -> Result<Zeroizing<Vec<u8>>> {
+    let mut out = Zeroizing::new(backend.random(n)?);
     if out.len() != n {
         return Err(Error::BadLength {
             what: "backend randomness",
@@ -17,7 +20,7 @@ pub fn combined(backend: &mut dyn KeyBackend, n: usize) -> Result<Vec<u8>> {
             got: out.len(),
         });
     }
-    let host = drbg::random(n)?;
+    let host = Zeroizing::new(drbg::random(n)?);
     for (o, h) in out.iter_mut().zip(host.iter()) {
         *o ^= h;
     }

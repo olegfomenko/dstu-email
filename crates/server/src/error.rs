@@ -49,6 +49,9 @@ impl Fail {
     pub fn stale_crl() -> Fail {
         Fail::reason(ApiErrorReason::StaleCrl)
     }
+    pub fn quota_exceeded() -> Fail {
+        Fail::reason(ApiErrorReason::QuotaExceeded)
+    }
     pub fn unknown_status() -> Fail {
         Fail::reason(ApiErrorReason::UnknownStatus)
     }
@@ -96,9 +99,12 @@ impl IntoResponse for Fail {
         let status =
             StatusCode::from_u16(self.0.status()).unwrap_or(StatusCode::SERVICE_UNAVAILABLE);
         let body = self.0.to_der().unwrap_or_default();
-        with_headers(
+        let mut response = with_headers(
             (status, body).into_response(),
             protocol::api::DER_MEDIA_TYPE,
-        )
+        );
+        // for the request log
+        response.extensions_mut().insert(self.0.reason);
+        response
     }
 }

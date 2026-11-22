@@ -2,16 +2,25 @@
 //! the handlers, with the fallbacks that keep every answer inside the status set of transport
 //! rule 7.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::net::IpAddr;
+use std::sync::{Arc, Mutex};
 
+use std::time::Instant;
+
+use axum::extract::Request;
+use axum::middleware::{self, Next};
+use axum::response::Response;
 use axum::routing::{post, put};
 use axum::Router;
+use protocol::api::ApiErrorReason;
 use protocol::pki::cert::Certificate;
 use protocol::time::UnixSeconds;
 use zeroize::Zeroizing;
 
 use crate::error::Fail;
 use crate::handlers::{auth, directory, messages};
+use crate::http::PeerIp;
 use crate::store::Store;
 
 /// The server's clock, replaceable in tests.
@@ -37,10 +46,17 @@ pub struct AppState {
     /// `T_session`, the session token lifetime.
     pub t_session: UnixSeconds,
     pub store: Store,
+    /// Blob uploads and fetches in flight; each holds up to 64 MiB in memory (rule 9).
+    pub blob_slots: tokio::sync::Semaphore,
+    /// Operations without a session this minute, per client IP address (rule 10).
+    anonymous: Mutex<(UnixSeconds, HashMap<IpAddr, u32>)>,
     pub clock: Box<dyn Clock>,
 }
 
 pub type SharedState = Arc<AppState>;
+
+/// How many blobs are uploaded or fetched at once; further requests wait their turn.
+pub const BLOB_SLOTS: usize = 8;
 
 /// How often the sweep of expired rows runs.
 pub const SWEEP_SECS: u64 = 60;
@@ -51,7 +67,7 @@ pub async fn sweeper(state: SharedState) {
     loop {
         tick.tick().await;
         if let Err(e) = crate::store::delete_expired(state.store.get_pool(), state.now()).await {
-            eprintln!("sweep: {e}");
+            crate::log!("sweep failed: {e}");
         }
     }
 }
@@ -71,12 +87,28 @@ impl AppState {
             ca_root,
             t_session,
             store,
+            blob_slots: tokio::sync::Semaphore::new(BLOB_SLOTS),
+            anonymous: Mutex::new((0, HashMap::new())),
             clock,
         })
     }
 
     pub fn now(&self) -> UnixSeconds {
         self.clock.now()
+    }
+
+    /// Counts one operation without a session from `ip`; `false` beyond the minute's allowance.
+    pub fn admit(&self, ip: IpAddr) -> bool {
+        let minute = self.now() / 60;
+        let Ok(mut window) = self.anonymous.lock() else {
+            return false;
+        };
+        if window.0 != minute {
+            *window = (minute, HashMap::new());
+        }
+        let count = window.1.entry(ip).or_insert(0);
+        *count = count.saturating_add(1);
+        *count <= protocol::api::ANONYMOUS_PER_MINUTE
     }
 }
 
@@ -98,5 +130,30 @@ pub fn router(state: SharedState) -> Router {
         .route("/v1/ca/crl", post(directory::upload_crl))
         .fallback(not_found)
         .method_not_allowed_fallback(not_found)
+        .layer(middleware::from_fn(log_request))
         .with_state(state)
+}
+
+/// One line per request: client address, method, path, status, the `ApiError` reason of a
+/// failure, and the time taken.
+async fn log_request(request: Request, next: Next) -> Response {
+    let peer = request
+        .extensions()
+        .get::<PeerIp>()
+        .map(|p| p.0.to_string())
+        .unwrap_or_else(|| "-".into());
+    let (method, path) = (request.method().clone(), request.uri().path().to_owned());
+    let started = Instant::now();
+    let response = next.run(request).await;
+    let reason = response
+        .extensions()
+        .get::<ApiErrorReason>()
+        .map(|r| format!(" {r:?}"))
+        .unwrap_or_default();
+    crate::log!(
+        "{peer} {method} {path} {}{reason} {} ms",
+        response.status().as_u16(),
+        started.elapsed().as_millis()
+    );
+    response
 }

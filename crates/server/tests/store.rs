@@ -92,22 +92,23 @@ async fn store_message(store: &Store, m: &NewMessage) -> bool {
     store::insert_recipients(&mut *tx, &m.id, &m.recipients)
         .await
         .unwrap();
-    store::insert_blobs(&mut *tx, &m.id, &m.blob_ids)
+    assert!(store::insert_blobs(&mut *tx, &m.id, &m.blob_ids)
         .await
-        .unwrap();
+        .unwrap());
+    store::set_visible(&mut *tx, &m.id).await.unwrap();
     tx.commit().await.unwrap();
     true
 }
 
 async fn upload(store: &Store, blob: &[u8; 16], caller: &UserKeys, data: &[u8]) {
     let mut tx = store.begin_tx().await.unwrap();
-    assert_eq!(
-        store::get_blob_for_upload(&mut *tx, blob, &caller.user_id, NOW)
-            .await
-            .unwrap(),
-        Some(None)
-    );
+    let (message, data_before) = store::get_blob_for_upload(&mut *tx, blob, &caller.user_id, NOW)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(data_before, None);
     store::set_blob_data(&mut *tx, blob, data).await.unwrap();
+    store::set_visible(&mut *tx, &message).await.unwrap();
     tx.commit().await.unwrap();
 }
 
@@ -139,11 +140,25 @@ async fn storage(store: &Store) {
     .await
     .unwrap());
     assert_eq!(
-        store::get_listed_user(db, &alice.user_id).await.unwrap(),
+        store::get_listed_user(db, &alice.user_id, NOW)
+            .await
+            .unwrap(),
         Some(alice_rec.clone())
     );
-    assert!(store::is_listed(db, &alice.user_id).await.unwrap());
-    assert!(!store::is_listed(db, &bob.user_id).await.unwrap());
+    assert!(store::is_listed(db, &alice.user_id, NOW).await.unwrap());
+    assert!(!store::is_listed(db, &bob.user_id, NOW).await.unwrap());
+    // once a certificate of the pair has expired, the user is no longer listed (4.6)
+    let expired = alice_rec
+        .cert_sig
+        .not_after()
+        .min(alice_rec.cert_enc.not_after());
+    assert!(!store::is_listed(db, &alice.user_id, expired).await.unwrap());
+    assert_eq!(
+        store::get_listed_user(db, &alice.user_id, expired)
+            .await
+            .unwrap(),
+        None
+    );
     assert!(store::insert_user(
         db,
         &bob.user_id,
@@ -211,7 +226,7 @@ async fn storage(store: &Store) {
         store::get_blob_for_upload(db, &m4.blob_ids[0], &alice.user_id, NOW)
             .await
             .unwrap(),
-        Some(Some(vec![1, 2, 3]))
+        Some((m4.id, Some(vec![1, 2, 3])))
     );
     assert_eq!(
         store::get_message_body(db, &m4.id, &bob.user_id, NOW)
@@ -314,7 +329,7 @@ async fn storage(store: &Store) {
         .await
         .unwrap();
     assert_eq!(
-        store::get_listed_user(db, &bob.user_id).await.unwrap(),
+        store::get_listed_user(db, &bob.user_id, NOW).await.unwrap(),
         None
     );
     assert!(
@@ -361,4 +376,36 @@ async fn statements_report_what_storage_did() {
     let store = Store::connect(&url).await.unwrap();
     truncate(&store).await;
     storage(&store).await;
+    truncate(&store).await;
+    visibility_order(&store).await;
+}
+
+/// A message takes its cursor when it becomes visible: one submitted first but completed last is
+/// still listed after a recipient's cursor moved past a later message (server-api Submit message).
+async fn visibility_order(store: &Store) {
+    let db = store.get_pool();
+    let mut ca = ca();
+    let (alice, _, _) = user(&mut ca, "Alice");
+    let (bob, _, _) = user(&mut ca, "Bob");
+    let with_blob = message(6, &alice, &[&bob], 1);
+    let plain = message(7, &alice, &[&bob], 0);
+    assert!(store_message(store, &with_blob).await);
+    assert!(store_message(store, &plain).await);
+
+    let (items, _) = store::get_mailbox(db, &bob.user_id, 0, 100, NOW)
+        .await
+        .unwrap();
+    let ids: Vec<_> = items.iter().map(|i| i.message_id).collect();
+    assert_eq!(ids, vec![plain.id]);
+
+    upload(store, &with_blob.blob_ids[0], &alice, &[9]).await;
+    let (items, _) = store::get_mailbox(db, &bob.user_id, items[0].cursor, 100, NOW)
+        .await
+        .unwrap();
+    let ids: Vec<_> = items.iter().map(|i| i.message_id).collect();
+    assert_eq!(
+        ids,
+        vec![with_blob.id],
+        "listed after the cursor that passed the later message"
+    );
 }

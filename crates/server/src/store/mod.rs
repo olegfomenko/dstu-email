@@ -48,14 +48,13 @@ impl Store {
 /// Deletes what has expired at `now`: messages kept for `T_dup`, with their recipients and blobs,
 /// and nonces past the challenge validity.
 pub async fn delete_expired(db: &PgPool, now: UnixSeconds) -> StoreResult<()> {
-    sqlx::query("DELETE FROM messages WHERE submitted_at + $1 <= $2")
-        .bind(secs(T_DUP))
-        .bind(secs(now))
+    // compared with a constant, so the indexes on the times serve the scans
+    sqlx::query("DELETE FROM messages WHERE submitted_at <= $1")
+        .bind(secs(now.saturating_sub(T_DUP)))
         .execute(db)
         .await?;
-    sqlx::query("DELETE FROM nonces WHERE issued_at + $1 <= $2")
-        .bind(secs(CHALLENGE_VALIDITY_SECS))
-        .bind(secs(now))
+    sqlx::query("DELETE FROM nonces WHERE issued_at <= $1")
+        .bind(secs(now.saturating_sub(CHALLENGE_VALIDITY_SECS)))
         .execute(db)
         .await?;
     Ok(())
@@ -83,9 +82,9 @@ fn id16(bytes: Vec<u8>) -> StoreResult<[u8; 16]> {
 
 fn record(row: &PgRow) -> StoreResult<UserRecord> {
     Ok(UserRecord {
-        cert_sig: Certificate::from_der(&row.get::<Vec<u8>, _>("cert_sig"))?,
-        cert_enc: Certificate::from_der(&row.get::<Vec<u8>, _>("cert_enc"))?,
-        display_name: row.get("display_name"),
+        cert_sig: Certificate::from_der(&row.try_get::<Vec<u8>, _>("cert_sig")?)?,
+        cert_enc: Certificate::from_der(&row.try_get::<Vec<u8>, _>("cert_enc")?)?,
+        display_name: row.try_get("display_name")?,
     })
 }
 
@@ -103,33 +102,42 @@ pub async fn get_user_row(db: impl PgExecutor<'_>, id: &UserId) -> StoreResult<O
         .map(|r| {
             Ok(UserRow {
                 record: record(r)?,
-                revoked: r.get::<Option<i64>, _>("revoked_by").is_some(),
+                revoked: r.try_get::<Option<i64>, _>("revoked_by")?.is_some(),
             })
         })
         .transpose()
 }
 
-/// The listed user; `None` when absent or removed by a CRL.
+/// The listed user at `now`; `None` when absent, removed by a CRL or expired (4.6).
 pub async fn get_listed_user(
     db: impl PgExecutor<'_>,
     id: &UserId,
+    now: UnixSeconds,
 ) -> StoreResult<Option<UserRecord>> {
     let row = sqlx::query(
         "SELECT cert_sig, cert_enc, display_name FROM users \
-         WHERE user_id = $1 AND revoked_by IS NULL",
+         WHERE user_id = $1 AND revoked_by IS NULL AND not_after > $2",
     )
     .bind(id.as_slice())
+    .bind(secs(now))
     .fetch_optional(db)
     .await?;
     row.as_ref().map(record).transpose()
 }
 
-/// Whether the user is listed, without reading the pair.
-pub async fn is_listed(db: impl PgExecutor<'_>, id: &UserId) -> StoreResult<bool> {
-    let row = sqlx::query("SELECT 1 FROM users WHERE user_id = $1 AND revoked_by IS NULL")
-        .bind(id.as_slice())
-        .fetch_optional(db)
-        .await?;
+/// Whether the user is listed at `now`, without reading the pair.
+pub async fn is_listed(
+    db: impl PgExecutor<'_>,
+    id: &UserId,
+    now: UnixSeconds,
+) -> StoreResult<bool> {
+    let row = sqlx::query(
+        "SELECT 1 FROM users WHERE user_id = $1 AND revoked_by IS NULL AND not_after > $2",
+    )
+    .bind(id.as_slice())
+    .bind(secs(now))
+    .fetch_optional(db)
+    .await?;
     Ok(row.is_some())
 }
 
@@ -151,8 +159,9 @@ pub async fn insert_user(
     ski_enc: &[u8],
 ) -> StoreResult<bool> {
     let done = sqlx::query(
-        "INSERT INTO users (user_id, cert_sig, cert_enc, display_name, serial_sig, serial_enc, ski_enc) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT DO NOTHING",
+        "INSERT INTO users \
+         (user_id, cert_sig, cert_enc, display_name, serial_sig, serial_enc, ski_enc, not_after) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT DO NOTHING",
     )
     .bind(id.as_slice())
     .bind(record.cert_sig.to_der()?)
@@ -161,33 +170,56 @@ pub async fn insert_user(
     .bind(&serials[0])
     .bind(&serials[1])
     .bind(ski_enc)
+    .bind(secs(
+        record.cert_sig.not_after().min(record.cert_enc.not_after()),
+    ))
     .execute(db)
     .await?;
     Ok(done.rows_affected() == 1)
 }
 
-/// The `Cert_enc` SKI of every listed user among `ids`; a user that is absent or removed has no
-/// row in the answer.
+/// The `Cert_enc` SKI of every user among `ids` listed at `now`; a user that is absent, removed or
+/// expired has no row in the answer.
 pub async fn get_enc_skis(
     db: impl PgExecutor<'_>,
     ids: &[UserId],
+    now: UnixSeconds,
 ) -> StoreResult<Vec<(UserId, Vec<u8>)>> {
     let ids: Vec<Vec<u8>> = ids.iter().map(|id| id.to_vec()).collect();
     let rows = sqlx::query(
-        "SELECT user_id, ski_enc FROM users WHERE user_id = ANY($1) AND revoked_by IS NULL",
+        "SELECT user_id, ski_enc FROM users \
+         WHERE user_id = ANY($1) AND revoked_by IS NULL AND not_after > $2",
     )
     .bind(&ids)
+    .bind(secs(now))
     .fetch_all(db)
     .await?;
     rows.iter()
         .map(|r| {
-            let id: Vec<u8> = r.get("user_id");
+            let id: Vec<u8> = r.try_get("user_id")?;
             let id: UserId = id
                 .try_into()
                 .map_err(|_| StoreError("user_id length".into()))?;
-            Ok((id, r.get("ski_enc")))
+            Ok((id, r.try_get("ski_enc")?))
         })
         .collect()
+}
+
+/// Serializes the transactions that change the directory: CRL uploads and certificate uploads.
+pub async fn lock_directory(db: impl PgExecutor<'_>) -> StoreResult<()> {
+    sqlx::query("LOCK TABLE crls IN SHARE ROW EXCLUSIVE MODE")
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+/// Serializes the transactions that make a message visible (submits, blob uploads) until commit,
+/// so the cursor values they take commit in ascending order.
+pub async fn lock_mailboxes(db: impl PgExecutor<'_>) -> StoreResult<()> {
+    sqlx::query("LOCK TABLE messages IN SHARE ROW EXCLUSIVE MODE")
+        .execute(db)
+        .await?;
+    Ok(())
 }
 
 /// Records the CRL; `false` when `number` is not greater than every applied one.
@@ -223,7 +255,7 @@ pub async fn revoke_users(
     .fetch_all(db)
     .await?;
     rows.iter()
-        .map(|r| id32(r.get::<Vec<u8>, _>("user_id")))
+        .map(|r| id32(r.try_get::<Vec<u8>, _>("user_id")?))
         .collect()
 }
 
@@ -273,8 +305,8 @@ pub async fn take_nonce(
     match row {
         None => Ok(None),
         Some(r) => Ok(Some((
-            id32(r.get::<Vec<u8>, _>("user_id"))?,
-            unsecs(r.get::<i64, _>("issued_at")),
+            id32(r.try_get::<Vec<u8>, _>("user_id")?)?,
+            unsecs(r.try_get::<i64, _>("issued_at")?),
         ))),
     }
 }
@@ -301,9 +333,9 @@ pub async fn get_message(
     match row {
         None => Ok(None),
         Some(r) => Ok(Some(MessageRow {
-            submitter: id32(r.get::<Vec<u8>, _>("submitter"))?,
-            body_hash: id32(r.get::<Vec<u8>, _>("body_hash"))?,
-            submitted_at: unsecs(r.get::<i64, _>("submitted_at")),
+            submitter: id32(r.try_get::<Vec<u8>, _>("submitter")?)?,
+            body_hash: id32(r.try_get::<Vec<u8>, _>("body_hash")?)?,
+            submitted_at: unsecs(r.try_get::<i64, _>("submitted_at")?),
         })),
     }
 }
@@ -322,6 +354,39 @@ pub async fn insert_message(db: impl PgExecutor<'_>, m: &NewMessage) -> StoreRes
     .execute(db)
     .await?;
     Ok(done.rows_affected() == 1)
+}
+
+/// Gives the message the next cursor value once it is visible: not yet given one, and no declared
+/// blob awaiting upload. Run with [`lock_mailboxes`] held.
+pub async fn set_visible(db: impl PgExecutor<'_>, id: &MessageId) -> StoreResult<()> {
+    sqlx::query(
+        "UPDATE messages m SET cursor = nextval('messages_cursor_seq') \
+         WHERE m.message_id = $1 AND m.cursor IS NULL AND NOT EXISTS \
+         (SELECT 1 FROM message_blobs b WHERE b.message_id = m.message_id AND b.data IS NULL)",
+    )
+    .bind(id.as_slice())
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// The bytes `user` keeps stored at `now` (transport rule 10): bodies of their unexpired messages
+/// and the blobs uploaded for them.
+pub async fn stored_bytes(
+    db: impl PgExecutor<'_>,
+    user: &UserId,
+    now: UnixSeconds,
+) -> StoreResult<u64> {
+    let row = sqlx::query(
+        "SELECT COALESCE(SUM(octet_length(m.body) + COALESCE((SELECT SUM(octet_length(b.data)) \
+         FROM message_blobs b WHERE b.message_id = m.message_id), 0)), 0)::BIGINT AS total \
+         FROM messages m WHERE m.submitter = $1 AND m.submitted_at > $2",
+    )
+    .bind(user.as_slice())
+    .bind(secs(now.saturating_sub(TTL_SECS)))
+    .fetch_one(db)
+    .await?;
+    Ok(unsecs(row.try_get::<i64, _>("total")?))
 }
 
 /// Removes a message with its recipients and blobs.
@@ -350,34 +415,36 @@ pub async fn insert_recipients(
     Ok(())
 }
 
-/// Declares the blobs of a message in `OuterHeader.blobIds` order, data `NULL` until uploaded.
+/// Declares the blobs of a message in `OuterHeader.blobIds` order, data `NULL` until uploaded;
+/// `false` when another message already declares one of the ids.
 pub async fn insert_blobs(
     db: impl PgExecutor<'_>,
     id: &MessageId,
     blob_ids: &[BlobId],
-) -> StoreResult<()> {
+) -> StoreResult<bool> {
     let ids: Vec<&[u8]> = blob_ids.iter().map(|b| b.as_slice()).collect();
-    sqlx::query(
+    let done = sqlx::query(
         "INSERT INTO message_blobs (blob_id, message_id, position, data) \
-         SELECT b, $1, (ord - 1)::int, NULL FROM UNNEST($2::bytea[]) WITH ORDINALITY AS t(b, ord)",
+         SELECT b, $1, (ord - 1)::int, NULL FROM UNNEST($2::bytea[]) WITH ORDINALITY AS t(b, ord) \
+         ON CONFLICT DO NOTHING",
     )
     .bind(id.as_slice())
     .bind(&ids)
     .execute(db)
     .await?;
-    Ok(())
+    Ok(done.rows_affected() == ids.len() as u64)
 }
 
-/// The data of a blob declared by an unexpired message of `submitter`, row-locked for the upload:
-/// `None` when not declared, `Some(None)` when not yet uploaded.
+/// The message and data of a blob declared by an unexpired message of `submitter`, row-locked for
+/// the upload: `None` when not declared, data `None` when not yet uploaded.
 pub async fn get_blob_for_upload(
     db: impl PgExecutor<'_>,
     blob_id: &BlobId,
     submitter: &UserId,
     now: UnixSeconds,
-) -> StoreResult<Option<Option<Vec<u8>>>> {
+) -> StoreResult<Option<(MessageId, Option<Vec<u8>>)>> {
     let row = sqlx::query(
-        "SELECT b.data FROM message_blobs b JOIN messages m ON m.message_id = b.message_id \
+        "SELECT b.message_id, b.data FROM message_blobs b JOIN messages m ON m.message_id = b.message_id \
          WHERE b.blob_id = $1 AND m.submitter = $2 AND m.submitted_at + $3 > $4 FOR UPDATE OF b",
     )
     .bind(blob_id.as_slice())
@@ -386,7 +453,13 @@ pub async fn get_blob_for_upload(
     .bind(secs(now))
     .fetch_optional(db)
     .await?;
-    Ok(row.map(|r| r.get::<Option<Vec<u8>>, _>("data")))
+    row.map(|r| {
+        Ok((
+            id16(r.try_get::<Vec<u8>, _>("message_id")?)?,
+            r.try_get::<Option<Vec<u8>>, _>("data")?,
+        ))
+    })
+    .transpose()
 }
 
 pub async fn set_blob_data(
@@ -426,9 +499,9 @@ pub async fn get_mailbox(
         .iter()
         .map(|r| {
             Ok(MailboxItem {
-                cursor: unsecs(r.get::<i64, _>("cursor")),
-                message_id: id16(r.get::<Vec<u8>, _>("message_id"))?,
-                submitted_at: unsecs(r.get::<i64, _>("submitted_at")),
+                cursor: unsecs(r.try_get::<i64, _>("cursor")?),
+                message_id: id16(r.try_get::<Vec<u8>, _>("message_id")?)?,
+                submitted_at: unsecs(r.try_get::<i64, _>("submitted_at")?),
             })
         })
         .collect::<StoreResult<Vec<_>>>()?;
@@ -453,7 +526,7 @@ pub async fn get_message_body(
     .bind(secs(now))
     .fetch_optional(db)
     .await?;
-    Ok(row.map(|r| r.get::<Vec<u8>, _>("body")))
+    Ok(row.map(|r| r.try_get::<Vec<u8>, _>("body")).transpose()?)
 }
 
 /// An uploaded blob of a visible, unexpired message that lists `caller`.
@@ -473,5 +546,8 @@ pub async fn get_blob(
     .bind(secs(now))
     .fetch_optional(db)
     .await?;
-    Ok(row.and_then(|r| r.get::<Option<Vec<u8>>, _>("data")))
+    Ok(row
+        .map(|r| r.try_get::<Option<Vec<u8>>, _>("data"))
+        .transpose()?
+        .flatten())
 }

@@ -12,10 +12,12 @@ import ua.messenger.protocol.Kind
 import ua.messenger.protocol.RevocationReason
 import ua.messenger.protocol.certificateInfo
 import ua.messenger.protocol.nowSeconds
-import ua.messenger.protocol.randomWrappingKey
 import ua.messenger.protocol.validateUserCertificate
 
 /** The CA logic over the protocol bricks and the built library: create, enrol, revoke, back up. */
+private const val PASSPHRASE = "a passphrase for the test"
+private const val CA_PASSPHRASE = "the CA's own passphrase"
+
 class CaServiceTest {
     private fun tempDir(name: String): File {
         val dir = File(System.getProperty("java.io.tmpdir"), "ca-test-${ProcessHandle.current().pid()}-$name")
@@ -27,10 +29,10 @@ class CaServiceTest {
     @Test
     fun enrolsRevokesAndReopens() {
         val root = tempDir("ca")
-        val caKey = randomWrappingKey()
-        val ca = CaService.create(File(root, "ca"), caKey, "Test CA", "mail.test", 3650)
+        val ca = CaService.create(File(root, "ca"), CA_PASSPHRASE, "Test CA", "mail.test", 3650)
+        assertTrue(File(root, "ca/$KDF_FILE").exists())
         assertTrue(ca.info().subject.contains("Test CA"))
-        assertFailsWith<IllegalStateException> { ca.enroll(File(root, "bob"), randomWrappingKey(), "Bob", 365) }
+        assertFailsWith<IllegalStateException> { ca.enroll(File(root, "bob.uaid"), PASSPHRASE, "Bob", 365) }
         val server = Server("127.0.0.1", 8443, ca.state.tlsCert)
         ca.setServer(server)
 
@@ -41,10 +43,14 @@ class CaServiceTest {
         assertTrue(File(root, "env/$TLS_CERT_FILE").readText().startsWith("-----BEGIN CERTIFICATE-----"))
         assertTrue(File(root, "env/$CA_ROOT_FILE").readBytes().contentEquals(File(root, "ca/$CA_ROOT_FILE").readBytes()))
 
-        val userKey = randomWrappingKey()
-        val alice = ca.enroll(File(root, "alice"), userKey, "Alice", 365)
+        val aliceFile = File(root, "alice.uaid")
+        val alice = ca.enroll(aliceFile, PASSPHRASE, "Alice", 365)
         assertEquals("Alice", alice.displayName)
-        val profile = loadProfile(File(root, "alice"))
+        val profile = readIdentityProfile(aliceFile)
+        val entries = java.util.zip.ZipFile(aliceFile).use { z -> z.entries().toList().map { it.name }.toSet() }
+        assertEquals(setOf(KEYS_FILE, PROFILE_FILE, PROFILE_TAG_FILE, KDF_FILE), entries)
+        assertEquals("mail.test", profile.serverId)
+        assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(aliceFile.toPath())))
         assertEquals(alice.userId, profile.userId)
         assertEquals(server, profile.server)
         val now = nowSeconds()
@@ -57,10 +63,19 @@ class CaServiceTest {
         assertTrue(crl.size > 100)
         assertTrue(ca.state.issued.single().revoked)
         assertEquals(1L, ca.state.crlNumber)
+        assertTrue(ca.storedCrl()!!.contentEquals(crl), "the CRL is kept until it is uploaded")
+        assertEquals(0L, ca.state.crlUploaded)
+        // a revoked user is not listed again, and no identity file is overwritten
+        assertFailsWith<IllegalStateException> { ca.uploadPair(aliceFile) }
+        assertFailsWith<IllegalArgumentException> { ca.enroll(aliceFile, PASSPHRASE, "Carol", 365) }
 
         ca.backup(File(root, "backup"))
+        assertFailsWith<IllegalArgumentException> { ca.backup(File(root, "backup")) }
+        assertFailsWith<IllegalArgumentException> { ca.exportServerFiles(File(root, "env")) }
         ca.close()
-        val again = CaService.open(File(root, "backup"), caKey)
+        // a backup opens with the CA's passphrase, and only with it
+        assertFailsWith<IllegalArgumentException> { CaService.open(File(root, "backup"), PASSPHRASE) }
+        val again = CaService.open(File(root, "backup"), CA_PASSPHRASE)
         assertEquals(1, again.state.issued.size)
         assertEquals(2, again.state.revoked.size, "both certificates of the user")
         val second = again.revokeUsers(listOf(alice.userId), RevocationReason.UNSPECIFIED)
@@ -70,9 +85,11 @@ class CaServiceTest {
         assertFailsWith<IllegalStateException> { again.revokeUsers(listOf("nobody"), RevocationReason.UNSPECIFIED) }
         again.close()
 
-        assertFailsWith<FfiException> { CaService.open(File(root, "ca"), userKey) }
-        assertFailsWith<FfiException.Argument> { CaService.open(File(root, "ca"), byteArrayOf(1)) }
-        assertFailsWith<IllegalArgumentException> { CaService.create(File(root, "ca"), caKey, "Again", "mail.test", 365) }
-        assertFailsWith<IllegalArgumentException> { CaService.create(File(root, "bad"), caKey, "Bad", "/CN=x", 365) }
+        assertFailsWith<IllegalArgumentException> { CaService.open(File(root, "nothing"), CA_PASSPHRASE) }
+        File(root, "backup/$KEYS_FILE").delete()
+        assertFailsWith<IllegalArgumentException> { CaService.open(File(root, "backup"), CA_PASSPHRASE) }
+        assertFailsWith<IllegalArgumentException> { CaService.create(File(root, "ca"), CA_PASSPHRASE, "Again", "mail.test", 365) }
+        assertFailsWith<IllegalArgumentException> { CaService.create(File(root, "bad"), CA_PASSPHRASE, "Bad", "/CN=x", 365) }
+        assertTrue(CaService.isNew(File(root, "bad")), "a failed create leaves no CA files")
     }
 }

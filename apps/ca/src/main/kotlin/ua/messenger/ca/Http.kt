@@ -1,6 +1,7 @@
 package ua.messenger.ca
 
 import java.io.File
+import java.io.IOException
 import java.net.Socket
 import java.net.URI
 import java.net.http.HttpClient
@@ -65,9 +66,12 @@ class Http(private val server: Server) : AutoCloseable {
             .header("Content-Type", "application/x-der")
             .POST(HttpRequest.BodyPublishers.ofByteArray(body))
             .build()
-        val response = client.send(request, HttpResponse.BodyHandlers.ofByteArray())
-        if (response.statusCode() == 200) return response.body()
-        val error = runCatching { decodeApiError(response.body()) }.getOrNull()
+        val response = client.send(request, HttpResponse.BodyHandlers.ofInputStream())
+        // every answer to the CA is a DER body of at most 64 KiB (transport rule 9)
+        val body = response.body().use { it.readNBytes(MAX_BODY + 1) }
+        if (body.size > MAX_BODY) throw IOException("the server's answer exceeds $MAX_BODY bytes")
+        if (response.statusCode() == 200) return body
+        val error = runCatching { decodeApiError(body) }.getOrNull()
         throw ServerException(response.statusCode(), error?.reason ?: "no ApiError body")
     }
 
@@ -75,15 +79,16 @@ class Http(private val server: Server) : AutoCloseable {
 
     private companion object {
         val TIMEOUT: Duration = Duration.ofSeconds(30)
+        const val MAX_BODY = 64 shl 10
     }
 }
 
 private val DNS_NAME = Regex("[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?")
 
 /**
- * The server's self-signed ECDSA P-384 certificate for `name` (transport rule 1) and its key, as PEM
- * in `dir`, made by the system `openssl`; returns the certificate's DER, which clients pin. The key
- * file is made owner-only before `openssl` writes into it.
+ * The server's self-signed ECDSA P-384 certificate for `name` (transport rule 1) and its key, as
+ * PEM in `dir`, made by the system `openssl`; returns the certificate's DER, which clients pin. The
+ * key file is made owner-only before `openssl` writes into it.
  */
 fun generateTlsCertificate(dir: File, name: String, days: Int): ByteArray {
     require(DNS_NAME.matches(name)) { "the server name must be a DNS name" }

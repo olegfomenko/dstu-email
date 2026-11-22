@@ -65,16 +65,17 @@ fn error_reasons_encode_as_enumerated_and_map_to_one_status() {
         ApiErrorReason::CertificateRevoked,
         ApiErrorReason::StaleCrl,
         ApiErrorReason::UnknownStatus,
+        ApiErrorReason::QuotaExceeded,
     ]
     .iter()
     .map(|r| r.status())
     .collect();
     assert_eq!(
         statuses,
-        [400, 400, 401, 401, 401, 403, 403, 404, 404, 404, 409, 409, 409, 503]
+        [400, 400, 401, 401, 401, 403, 403, 404, 404, 404, 409, 409, 409, 503, 403]
     );
     // an unknown value is refused
-    assert!(ApiError::from_der(&hex::decode("30070a010f30003000").unwrap()).is_err());
+    assert!(ApiError::from_der(&hex::decode("30070a011030003000").unwrap()).is_err());
 }
 
 #[test]

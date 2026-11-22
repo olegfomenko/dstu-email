@@ -586,32 +586,15 @@ async fn auth_response_with_invalid_certificate_or_signature_is_401_authenticati
     )
     .await
     .expect(401, ApiErrorReason::AuthenticationFailed);
-    // Cert_sig expired at the time of the check
+    // Cert_sig expired at the time of the check: the user is no longer listed (rule 5, spec 4.6)
     app.set_now(NOW + 3 * TWO_YEARS);
-    let ch: GetChallengeResponse = app
-        .post(
-            "/v1/auth/challenge",
-            &GetChallengeRequest::new(&alice.keys.user_id).unwrap(),
-            None,
-        )
-        .await
-        .ok();
-    let challenge = ch.challenge().unwrap();
-    let sig = challenge
-        .respond(
-            &mut alice.backend,
-            &alice.keys.sig_key,
-            &alice.keys.user_id,
-            &CB,
-        )
-        .unwrap();
     app.post(
-        "/v1/auth/response",
-        &AuthenticateRequest::new(&challenge.nonce, &sig).unwrap(),
+        "/v1/auth/challenge",
+        &GetChallengeRequest::new(&alice.keys.user_id).unwrap(),
         None,
     )
     .await
-    .expect(401, ApiErrorReason::AuthenticationFailed);
+    .expect(403, ApiErrorReason::SenderRevoked);
 }
 
 #[tokio::test]

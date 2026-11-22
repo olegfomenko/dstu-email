@@ -6,11 +6,14 @@
 //! `Kalyna-256/256-CFB(K_enc, iv, records)` and the tag is `Kalyna-256/256-CMAC(K_mac, iv ‖
 //! ciphertext)`, with `K_enc = Kupyna-256(key ‖ "enc")` and `K_mac = Kupyna-256(key ‖ "mac")`.
 //! The records are `len(id) u16 ‖ id ‖ len(secret) u16 ‖ secret`, repeated. The tag is checked
-//! before anything is decrypted; the file is replaced atomically on every change.
+//! before anything is decrypted; the file is replaced atomically on every change, and memory only
+//! changes once the new file is in place. An exclusive lock on `<path>.lock`, held while the store
+//! is open, keeps a second store on the same file from losing the first one's changes.
 
 use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use uapkic::{drbg, hash, kalyna};
@@ -25,9 +28,20 @@ const TAG_LEN: usize = 32;
 
 pub struct FileStore {
     path: PathBuf,
+    /// Held for the store's lifetime; dropping the file releases the lock.
+    _lock: fs::File,
     k_enc: Zeroizing<[u8; 32]>,
     k_mac: Zeroizing<[u8; 32]>,
-    entries: HashMap<Vec<u8>, Zeroizing<Vec<u8>>>,
+    entries: Entries,
+}
+
+type Entries = HashMap<Vec<u8>, Zeroizing<Vec<u8>>>;
+
+/// `path` with `suffix` appended to its file name.
+fn sibling(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(suffix);
+    path.with_file_name(name)
 }
 
 fn storage<E: std::fmt::Display>(e: E) -> Error {
@@ -46,8 +60,18 @@ impl FileStore {
     /// fails the tag, which includes one written under another key, is refused.
     pub fn open(path: impl Into<PathBuf>, key: &[u8; 32]) -> Result<FileStore> {
         let path = path.into();
+        let lock = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .mode(0o600)
+            .open(sibling(&path, ".lock"))
+            .map_err(storage)?;
+        lock.try_lock()
+            .map_err(|_| Error::Storage("the key store is open elsewhere".into()))?;
         let mut store = FileStore {
             path,
+            _lock: lock,
             k_enc: derive(key, b"enc")?,
             k_mac: derive(key, b"mac")?,
             entries: HashMap::new(),
@@ -104,35 +128,58 @@ impl FileStore {
         Ok(entries)
     }
 
-    fn encode(&self) -> Result<Vec<u8>> {
-        let mut plain = Zeroizing::new(Vec::new());
-        let mut ids: Vec<&Vec<u8>> = self.entries.keys().collect();
+    fn encode(entries: &Entries, k_enc: &[u8; 32], k_mac: &[u8; 32]) -> Result<Vec<u8>> {
+        // sized once, so no reallocation leaves a copy of the secrets behind
+        let size = entries.iter().map(|(id, s)| 4 + id.len() + s.len()).sum();
+        let mut plain = Zeroizing::new(Vec::with_capacity(size));
+        let mut ids: Vec<&Vec<u8>> = entries.keys().collect();
         ids.sort();
         for id in ids {
             put(&mut plain, id)?;
-            put(&mut plain, &self.entries[id])?;
+            put(&mut plain, &entries[id])?;
         }
         let iv: [u8; IV_LEN] = drbg::random_array()?;
-        let ciphertext = kalyna::cfb_encrypt(&self.k_enc, &iv, &plain)?;
+        let ciphertext = kalyna::cfb_encrypt(k_enc, &iv, &plain)?;
         let mut out = Vec::with_capacity(MAGIC.len() + IV_LEN + ciphertext.len() + TAG_LEN);
         out.extend_from_slice(MAGIC);
         out.extend_from_slice(&iv);
         out.extend_from_slice(&ciphertext);
-        let tag = kalyna::cmac(&self.k_mac, &out[MAGIC.len()..])?;
+        let tag = kalyna::cmac(k_mac, &out[MAGIC.len()..])?;
         out.extend_from_slice(&tag);
         Ok(out)
     }
 
-    /// Writes the whole store to a temporary file next to `path` and renames it into place.
-    fn persist(&self) -> Result<()> {
-        let bytes = self.encode()?;
-        let tmp = self.path.with_extension("tmp");
-        {
-            let mut f = fs::File::create(&tmp).map_err(storage)?;
-            f.write_all(&bytes).map_err(storage)?;
-            f.sync_all().map_err(storage)?;
+    /// Writes `entries` to a temporary file next to `path` (owner-only), renames it into place
+    /// and syncs the directory; then they become the store's entries.
+    fn persist(&mut self, entries: Entries) -> Result<()> {
+        let bytes = Self::encode(&entries, &self.k_enc, &self.k_mac)?;
+        let tmp = sibling(&self.path, ".tmp");
+        let written = (|| {
+            let mut f = fs::OpenOptions::new()
+                .create(true)
+                .truncate(true)
+                .write(true)
+                .mode(0o600)
+                .open(&tmp)?;
+            f.write_all(&bytes)?;
+            f.sync_all()?;
+            fs::rename(&tmp, &self.path)?;
+            if let Some(dir) = self.path.parent() {
+                fs::File::open(if dir.as_os_str().is_empty() {
+                    Path::new(".")
+                } else {
+                    dir
+                })?
+                .sync_all()?;
+            }
+            Ok::<(), std::io::Error>(())
+        })();
+        if let Err(e) = written {
+            let _ = fs::remove_file(&tmp);
+            return Err(storage(e));
         }
-        fs::rename(&tmp, &self.path).map_err(storage)
+        self.entries = entries;
+        Ok(())
     }
 }
 
@@ -161,15 +208,17 @@ impl SecretStore for FileStore {
     }
 
     fn save(&mut self, id: &[u8], secret: &[u8]) -> Result<()> {
-        self.entries
-            .insert(id.to_vec(), Zeroizing::new(secret.to_vec()));
-        self.persist()
+        let mut entries = self.entries.clone();
+        entries.insert(id.to_vec(), Zeroizing::new(secret.to_vec()));
+        self.persist(entries)
     }
 
     fn delete(&mut self, id: &[u8]) -> Result<()> {
-        if self.entries.remove(id).is_some() {
-            self.persist()?;
+        if !self.entries.contains_key(id) {
+            return Ok(());
         }
-        Ok(())
+        let mut entries = self.entries.clone();
+        entries.remove(id);
+        self.persist(entries)
     }
 }

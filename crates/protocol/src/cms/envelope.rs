@@ -59,6 +59,10 @@ impl EnvelopedData {
         let shared_info = SharedInfo::der(Some(ukm))?;
         let points: Vec<CompressedPoint> = recipients.iter().map(|r| r.point).collect();
         let (originator, wrapped) = backend.wrap_cek(&points, &shared_info, cek)?;
+        require(
+            wrapped.len() == recipients.len(),
+            "one wrapped CEK per recipient",
+        )?;
         let recipient_encrypted_keys = recipients
             .iter()
             .zip(wrapped.iter())

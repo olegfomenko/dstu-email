@@ -6,6 +6,7 @@ use crate::keys::backend::KeyBackend;
 use crate::keys::random;
 use uapkic::dstu4145::Curve257;
 use uapkic::{hash, kalyna};
+use zeroize::Zeroizing;
 
 use crate::cms::envelope::Recipient;
 use crate::cms::{EnvelopedData, SignedData};
@@ -127,9 +128,13 @@ pub fn compose(
             cert_enc: sender.cert_enc,
         },
     )?;
-    for l in to {
+    for (i, l) in to.iter().enumerate() {
         validate_lookup(curve, ca, now, l)?;
         require(l.user_id != sender.user_id, "sender listed in to")?;
+        require(
+            to[..i].iter().all(|o| o.user_id != l.user_id),
+            "recipient listed twice",
+        )?;
     }
 
     let message_id: MessageId = random::combined_array(backend)?;
@@ -167,7 +172,7 @@ pub fn compose(
         .map(|l| Recipient::of(l.cert_enc))
         .collect::<Result<Vec<_>>>()?;
     recipients.push(Recipient::of(sender.cert_enc)?);
-    let cek: [u8; 32] = random::combined_array(backend)?;
+    let cek: Zeroizing<[u8; 32]> = Zeroizing::new(random::combined_array(backend)?);
     let iv: [u8; 32] = random::combined_array(backend)?;
     let ukm = random::combined_array(backend)?;
     let enveloped = EnvelopedData::seal(

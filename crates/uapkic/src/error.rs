@@ -16,6 +16,9 @@ pub enum Error {
         expected: usize,
         got: usize,
     },
+    /// A passphrase holds a NUL character, which the library's C string cannot carry.
+    #[error("the passphrase holds a NUL character")]
+    Passphrase,
     /// The library returned a null pointer where a value was expected.
     #[error("uapkic returned null for {0}")]
     Null(&'static str),

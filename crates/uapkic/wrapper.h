@@ -9,3 +9,4 @@
 #include "hash.h"
 #include "keywrap.h"
 #include "drbg.h"
+#include "pbkdf.h"

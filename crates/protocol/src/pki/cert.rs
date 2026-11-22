@@ -190,6 +190,15 @@ impl Certificate {
                 AuthorityKeyIdentifier::OID,
             ],
         )?;
+        ext::criticality(
+            exts,
+            &[
+                (BasicConstraints::OID, true),
+                (KeyUsage::OID, true),
+                (SubjectKeyIdentifier::OID, false),
+                (AuthorityKeyIdentifier::OID, false),
+            ],
+        )?;
         let basic: BasicConstraints = ext::get(exts)?;
         let usage: KeyUsage = ext::get(exts)?;
         let subject_key_id: SubjectKeyIdentifier = ext::get(exts)?;
@@ -258,6 +267,19 @@ impl Certificate {
         now: UnixSeconds,
     ) -> Result<()> {
         ca.validate_ca(curve, now)?;
+        self.validate_issued(curve, kind, ca, now)
+    }
+
+    /// [`Certificate::validate_user`] without re-verifying `CA_root` itself, for a caller that
+    /// validated it once already (the server at start); the CA's validity time is still checked.
+    pub fn validate_issued(
+        &self,
+        curve: &mut Curve257,
+        kind: Kind,
+        ca: &Certificate,
+        now: UnixSeconds,
+    ) -> Result<()> {
+        ca.check_time(now)?;
         require(self.inspect(curve)? == kind, "certificate kind")?;
         require(
             self.tbs_certificate.issuer == ca.tbs_certificate.subject,
@@ -273,7 +295,7 @@ impl Certificate {
 }
 
 /// `keyIdentifier` of an `authorityKeyIdentifier` that carries nothing else.
-fn authority_key_id_value(aki: AuthorityKeyIdentifier) -> Result<KeyId> {
+pub(crate) fn authority_key_id_value(aki: AuthorityKeyIdentifier) -> Result<KeyId> {
     require(
         aki.authority_cert_issuer.is_none() && aki.authority_cert_serial_number.is_none(),
         "authorityKeyIdentifier fields",

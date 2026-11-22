@@ -111,14 +111,19 @@ impl Payload {
             keys::fixed::<32>(&a.blob_hash, "AttachmentRef.blobHash length")?;
             blob_ids.push(keys::fixed(&a.blob_id, "AttachmentRef.blobId length")?);
         }
+        let to: Vec<UserId> = self
+            .to
+            .iter()
+            .map(|u| keys::fixed(u, "Payload.to length"))
+            .collect::<Result<_>>()?;
+        let mut unique = to.clone();
+        unique.sort_unstable();
+        unique.dedup();
+        require(unique.len() == to.len(), "Payload.to repeated")?;
         Ok(Checked {
             message_id: keys::fixed(&self.message_id, "Payload.messageId length")?,
             from: keys::fixed(&self.from, "Payload.from length")?,
-            to: self
-                .to
-                .iter()
-                .map(|u| keys::fixed(u, "Payload.to length"))
-                .collect::<Result<_>>()?,
+            to,
             blob_ids,
         })
     }
@@ -150,7 +155,6 @@ impl Checked {
         expected.sort_unstable();
         let mut actual = h.recipients.clone();
         actual.sort_unstable();
-        actual.dedup();
         require(
             expected == actual,
             "recipients differ from Payload.to ∪ {from}",

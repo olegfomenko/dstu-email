@@ -1,4 +1,4 @@
-// The CA application for macOS over the Rust client core (crates/client, through UniFFI).
+// The Kotlin apps for macOS over the UniFFI bindings of crates/protocol: the CA app, the user app.
 pluginManagement {
     repositories {
         gradlePluginPortal()
@@ -14,4 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "ca-desktop"
+rootProject.name = "apps"
+include("ca", "user")

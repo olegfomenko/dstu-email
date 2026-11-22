@@ -40,6 +40,8 @@ pub enum ApiErrorReason {
     StaleCrl = 13,
     /// 503: the server cannot answer now; retry later.
     UnknownStatus = 14,
+    /// 403: the caller's stored messages and blobs would exceed the quota (transport rule 10).
+    QuotaExceeded = 15,
 }
 
 impl ApiErrorReason {
@@ -49,7 +51,7 @@ impl ApiErrorReason {
         match self {
             Rejected | Invalid => 400,
             SessionInvalid | ChallengeInvalid | AuthenticationFailed => 401,
-            SenderRevoked | NotRecipient => 403,
+            SenderRevoked | NotRecipient | QuotaExceeded => 403,
             NotFound | RecipientUnknown | BlobUnknown => 404,
             Duplicate | CertificateRevoked | StaleCrl => 409,
             UnknownStatus => 503,

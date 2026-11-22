@@ -24,7 +24,8 @@ that protocol.
    breaks). The token comes from *Submit auth response*, works over any TLS connection to the pinned server, and the
    client keeps it in memory only. On every operation with a session, before reading the body, the server verifies the
    token: `mac` under `K_session` (constant-time comparison), `context` = `"MAIL-SESSION-v1"`, `expiresAt` > now, and
-   `Cert_sig` of `userId` still listed in the directory.
+   `userId` still listed in the directory. A user is listed while no CRL has removed them and both certificates are
+   within their validity (spec 4.6); lookups, recipients and sessions see listed users only.
 
 6. **CA uploads.** *CA upload certificates* and *CA upload CRL* take no session. Their content is signed by the CA key,
    and the server verifies it against `CA_root`, which it holds from configuration. The upload may therefore come from
@@ -36,15 +37,22 @@ that protocol.
    backoff. Every server fault, overload or unreachable store is `503 unknownStatus` and reveals nothing more.
 
 8. **Time.** Every time value is `GeneralizedTime` in UTC, `YYYYMMDDHHMMSSZ`. The `serverTime` of
-   *Submit auth response* gives the client its clock offset.
+   *Submit auth response* gives the client its clock offset. The client refuses an offset of more than 1 h (spec
+   5.1.1) and does not use that session.
 
 9. **Limits.** These are fixed for API v1 and are the same on every server:
     - DER body of *Submit message*: at most 1 MiB;
+    - DER body of *CA upload CRL*: at most 4 MiB, since the CRL is complete with every revocation so far;
     - every other DER request body: at most 64 KiB;
     - blob: at most 64 MiB;
     - `OuterHeader.recipients`: at most 64 entries, and so at most 64 `UserID`s per *Lookup certificates*;
     - `OuterHeader.blobIds`: at most 32 entries;
     - *List new messages*: at most 100 entries per response.
+
+10. **Quotas.** Each user keeps at most 1 GiB stored at once: the bodies of the messages they submitted and the blobs
+    they uploaded, each counted until its message's TTL ends. A *Submit message* or *Upload blob* beyond that is
+    `403 quotaExceeded`. Operations without a session (*Get challenge*, *Submit auth response* and the CA uploads) are
+    limited to 60 per minute per client IP address; beyond that the answer is `503 unknownStatus`.
 
 ## MailApi module
 
@@ -138,7 +146,8 @@ ApiErrorReason ::= ENUMERATED {
   duplicate            (11),  -- 409  messageId, blobId or UserID already taken
   certificateRevoked   (12),  -- 409  certificate or UserID was removed by a CRL
   staleCrl             (13),  -- 409  cRLNumber not greater than the last applied
-  unknownStatus        (14) } -- 503  server cannot answer now; retry later
+  unknownStatus        (14),  -- 503  server cannot answer now; retry later
+  quotaExceeded        (15) } -- 403  the caller's stored messages and blobs would exceed the quota (rule 10)
 
 END
 ```
@@ -227,12 +236,15 @@ SubmitMessageResponse ::= SEQUENCE {
 `blobIds` (at most 32) has a repeated value; `409 duplicate` when `messageId` was accepted within `T_dup` by another
 submitter or with a different body (logged as a security event when the submitter differs); `403 notRecipient` when
 the caller is not in `recipients`; `404 recipientUnknown` when a recipient has no `Cert_sig` and `Cert_enc` in the
-directory, with every such recipient in `userIds`; and, once every recipient is listed, `400 rejected` when
-`recipientEncryptedKeys` does not match `recipients` (protocol 5.7).
+directory, with every such recipient in `userIds`; once every recipient is listed, `400 rejected` when
+`recipientEncryptedKeys` does not match `recipients` (protocol 5.7); and `403 quotaExceeded` when the body would take
+the caller past the quota (transport rule 10).
 
 **On success**, in one transaction: stores the body as received, records every `blobId` of `header.blobIds` as
-awaiting upload, adds the message to the mailbox of every recipient with the next cursor value (visible once every
-declared blob is uploaded, at once when `blobIds` is empty), and keeps `messageId` until `submittedAt + T_dup`.
+awaiting upload, adds the message to the mailbox of every recipient, and keeps `messageId` until
+`submittedAt + T_dup`. The message becomes visible, and takes the next cursor value, at once when `blobIds` is empty
+and otherwise when its last blob is uploaded. Cursors thus follow the order in which messages become visible, and a
+recipient's cursor never passes a message that is not visible yet.
 
 ### Upload blob `PUT /v1/blobs/{blobId}`
 
@@ -247,10 +259,11 @@ UploadBlobResponse ::= SEQUENCE {
 
 **Failures:** `400 rejected` when `{blobId}` is malformed or the body exceeds 64 MiB; `404 blobUnknown` when the id
 is not declared in `header.blobIds` of an unexpired message submitted by the caller, with the id in `blobIds`;
-`409 duplicate` when the blob was already uploaded with different bytes.
+`409 duplicate` when the blob was already uploaded with different bytes; `403 quotaExceeded` when the blob would take
+the caller past the quota (transport rule 10).
 
 **On success:** the bytes are stored under the message and deleted with it at the TTL. When this was the last
-awaited blob, the message becomes visible to its recipients.
+awaited blob, the message becomes visible to its recipients and takes the next cursor value.
 
 ### List new messages `POST /v1/messages/list`
 

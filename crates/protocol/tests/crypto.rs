@@ -293,6 +293,13 @@ fn file_store_persists_keys_across_reopen_and_refuses_the_wrong_key() {
         )
         .unwrap();
 
+    // a second store on the same file is refused while the first is open
+    assert!(matches!(
+        FileStore::open(&path, &key),
+        Err(Error::Storage(m)) if m.contains("open elsewhere")
+    ));
+    drop(c);
+
     // the wrong wrapping key is refused before anything is decrypted
     assert!(matches!(
         FileStore::open(&path, &[0x43u8; 32]),
@@ -315,10 +322,12 @@ fn file_store_persists_keys_across_reopen_and_refuses_the_wrong_key() {
     // delete persists and an empty store still opens
     let mut s = FileStore::open(&path, &key).unwrap();
     s.delete(&id).unwrap();
+    drop(s);
     assert!(FileStore::open(&path, &key).unwrap().is_empty());
     // the plaintext scalar never appears in the file
     let mut d = SoftBackend::new(Box::new(FileStore::open(&path, &key).unwrap())).unwrap();
     let (id2, _) = d.generate(KeyUsage::Derive).unwrap();
+    drop(d);
     let file = std::fs::read(&path).unwrap();
     let store = FileStore::open(&path, &key).unwrap();
     let secret = store.load(&id2).unwrap().unwrap();

@@ -4,7 +4,7 @@
 
 use crate::keys::backend::KeyBackend;
 use crate::KeyId;
-use der::Decode;
+use der::{Decode, Encode};
 use uapkic::dstu4145::Curve257;
 use uapkic::{hash, kalyna};
 
@@ -73,12 +73,19 @@ fn open_signed(
     envelope_der: &[u8],
 ) -> Result<(OuterEnvelope, SignedData)> {
     let envelope = OuterEnvelope::from_der(envelope_der)?;
+    // strict DER (check 1): the decoder accepts an encoded DEFAULT value, the re-encoding drops it
+    require(
+        envelope.to_der()? == envelope_der,
+        "OuterEnvelope is not DER",
+    )?;
     envelope.header.check()?;
     let signed_der =
         envelope
             .enveloped_data()?
             .open(backend, curve, &me.enc_key, algs::ID_SIGNED_DATA)?;
-    Ok((envelope, SignedData::from_der(&signed_der)?))
+    let signed = SignedData::from_der(&signed_der)?;
+    require(signed.to_der()? == *signed_der, "SignedData is not DER")?;
+    Ok((envelope, signed))
 }
 
 /// Checks 5 to 10.
@@ -106,7 +113,7 @@ fn verify_content(
         "Payload.date differs from signingTime",
     )?;
     require(
-        now.saturating_sub(TTL_SECS + SKEW_SECS) <= date && date <= now + SKEW_SECS,
+        now.saturating_sub(TTL_SECS + SKEW_SECS) <= date && date <= now.saturating_add(SKEW_SECS),
         "Payload.date outside the window",
     )?;
     let sender_name = verified.cert_sig.user_subject()?.display_name;
@@ -119,6 +126,20 @@ fn verify_content(
     })
 }
 
+/// Checks 1 to 10 of 5.8.1 on a received `OuterEnvelope`: everything that needs neither the
+/// directory nor the record of accepted messages.
+pub fn verify(
+    backend: &mut dyn KeyBackend,
+    curve: &mut Curve257,
+    now: UnixSeconds,
+    me: &Receiver<'_>,
+    envelope_der: &[u8],
+) -> std::result::Result<Message, Failure> {
+    let (envelope, signed) =
+        open_signed(backend, curve, me, envelope_der).map_err(Failure::Rejected)?;
+    verify_content(curve, now, me, &envelope, &signed).map_err(Failure::Invalid)
+}
+
 /// Runs the verification order of 5.8.1 on a received `OuterEnvelope`.
 pub fn open(
     backend: &mut dyn KeyBackend,
@@ -129,9 +150,7 @@ pub fn open(
     directory: &dyn Directory,
     seen: &mut dyn Seen,
 ) -> std::result::Result<Message, Failure> {
-    let (envelope, signed) =
-        open_signed(backend, curve, me, envelope_der).map_err(Failure::Rejected)?;
-    let message = verify_content(curve, now, me, &envelope, &signed).map_err(Failure::Invalid)?;
+    let message = verify(backend, curve, now, me, envelope_der)?;
     match directory.cert_sig(&message.sender) {
         Ok(Some(c)) if c == message.cert_sig => {}
         Ok(_) => return Err(Failure::SenderRevoked),

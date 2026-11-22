@@ -110,23 +110,32 @@ pub fn verify(
         "CRL signatureAlgorithm",
     )?;
     require(tbs.issuer == ca.tbs_certificate.subject, "CRL issuer")?;
+    require(tbs.next_update.is_none(), "CRL nextUpdate")?;
+    require(
+        crate::time::from_x509(&tbs.this_update) <= now.saturating_add(crate::time::SKEW_SECS),
+        "CRL thisUpdate in the future",
+    )?;
 
     let exts = tbs
         .crl_extensions
         .as_ref()
         .ok_or(Error::Profile("CRL extensions absent"))?;
     ext::only(exts, &[CrlNumber::OID, AuthorityKeyIdentifier::OID])?;
+    ext::criticality(
+        exts,
+        &[
+            (CrlNumber::OID, false),
+            (AuthorityKeyIdentifier::OID, false),
+        ],
+    )?;
     let number = ext::get::<CrlNumber>(exts)?.0;
     let b = number.as_bytes();
     require(b.len() <= 8, "cRLNumber range")?;
     let mut v = [0u8; 8];
     v[8 - b.len()..].copy_from_slice(b);
     let number = u64::from_be_bytes(v);
-    let aki: AuthorityKeyIdentifier = ext::get(exts)?;
-    require(
-        aki.key_identifier.as_ref().map(|k| k.as_bytes()) == Some(ca.ski()?.as_slice()),
-        "CRL authorityKeyIdentifier",
-    )?;
+    let aki = crate::pki::cert::authority_key_id_value(ext::get(exts)?)?;
+    require(aki == ca.ski()?, "CRL authorityKeyIdentifier")?;
 
     let revoked = tbs
         .revoked_certificates
@@ -138,6 +147,7 @@ pub fn verify(
                 .as_ref()
                 .ok_or(Error::Profile("reasonCode absent"))?;
             ext::only(exts, &[CrlReason::OID])?;
+            ext::criticality(exts, &[(CrlReason::OID, false)])?;
             Ok(Revoked {
                 serial: r.serial_number.as_bytes().to_vec(),
                 revoked_at: crate::time::from_x509(&r.revocation_date),

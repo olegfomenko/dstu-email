@@ -38,13 +38,17 @@ pub struct Der<T, const MAX: usize = { protocol::api::MAX_DER_BODY }> {
 
 impl<T, const MAX: usize> FromRequest<SharedState> for Der<T, MAX>
 where
-    T: for<'a> Decode<'a, Error = der::Error> + Send,
+    T: for<'a> Decode<'a, Error = der::Error> + Encode + Send,
 {
     type Rejection = Fail;
 
     async fn from_request(req: Request, _state: &SharedState) -> Result<Self> {
         let raw = read_body(req, protocol::api::DER_MEDIA_TYPE, MAX).await?;
         let value = T::from_der(&raw).map_err(|_| Fail::rejected())?;
+        // strict DER (rule 4): the decoder accepts an encoded DEFAULT value, the re-encoding drops it
+        if value.to_der().map_err(|_| Fail::rejected())? != raw {
+            return Err(Fail::rejected());
+        }
         Ok(Der { value, raw })
     }
 }
@@ -66,12 +70,34 @@ impl FromRequestParts<SharedState> for Session {
         let user = token
             .verify(&state.k_session, state.now())
             .map_err(|_| Fail::session_invalid())?;
-        if !crate::store::is_listed(state.store.get_pool(), &user).await? {
+        if !crate::store::is_listed(state.store.get_pool(), &user, state.now()).await? {
             return Err(Fail::sender_revoked());
         }
         Ok(Session(user))
     }
 }
+
+/// An operation without a session (transport rule 10): at most
+/// [`protocol::api::ANONYMOUS_PER_MINUTE`] per client IP address per minute, `503` beyond that.
+/// Runs before the body is read.
+pub struct Anonymous;
+
+impl FromRequestParts<SharedState> for Anonymous {
+    type Rejection = Fail;
+
+    async fn from_request_parts(parts: &mut Parts, state: &SharedState) -> Result<Self> {
+        if let Some(PeerIp(ip)) = parts.extensions.get::<PeerIp>() {
+            if !state.admit(*ip) {
+                return Err(Fail::unknown_status());
+            }
+        }
+        Ok(Anonymous)
+    }
+}
+
+/// The client's IP address, set per connection by [`crate::tls`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PeerIp(pub std::net::IpAddr);
 
 /// The TLS exporter value of the connection a request arrived on (RFC 9266), set per connection by
 /// [`crate::tls`].
@@ -92,9 +118,9 @@ pub fn with_headers(mut response: Response, content_type: &'static str) -> Respo
     response
 }
 
-/// A 200 with a DER body.
+/// A 200 with a DER body; an encoding failure is the server's (rule 7).
 pub fn der_ok<T: Encode>(value: &T) -> Result<Response> {
-    let body = value.to_der()?;
+    let body = value.to_der().map_err(|_| Fail::unknown_status())?;
     Ok(with_headers(
         (StatusCode::OK, body).into_response(),
         protocol::api::DER_MEDIA_TYPE,
