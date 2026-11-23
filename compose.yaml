@@ -5,6 +5,7 @@
 services:
   db:
     image: postgres:16-alpine
+    restart: unless-stopped
     environment:
       POSTGRES_PASSWORD: mail
       POSTGRES_DB: mail
@@ -21,6 +22,7 @@ services:
       context: .
       dockerfile: crates/server/Dockerfile
     image: ua-messenger/mail-server
+    restart: unless-stopped
     depends_on:
       db:
         condition: service_healthy
