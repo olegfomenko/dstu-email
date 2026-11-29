@@ -1,3 +1,7 @@
+//! The vendor constants and the two pieces cryptoki does not provide for the token backend.
+
+use crate::error::Result;
+use cryptoki::context::{CInitializeArgs, CInitializeFlags, Pkcs11};
 use std::ffi::c_ulong;
 use std::marker::PhantomData;
 
@@ -12,7 +16,8 @@ pub(crate) const CKK_DSTU4145: c_ulong = 0x8042_0131;
 pub(crate) const CKK_KALYNA_BLOCK256: c_ulong = 0x8042_0113;
 pub(crate) const CKD_KUPYNA256_KDF: c_ulong = 0x8042_0212;
 
-// A copy from cryptoki crate, to be able to access its fields
+/// `CK_ECDH1_DERIVE_PARAMS`, laid out as cryptoki's `Ecdh1DeriveParams`, whose `EcKdf` cannot
+/// name the vendor KDF.
 #[derive(Copy, Debug, Clone)]
 #[repr(C)]
 pub(crate) struct ECDH1DeriveParams<'a> {
@@ -33,6 +38,8 @@ pub(crate) struct ECDH1DeriveParams<'a> {
 }
 
 impl<'a> ECDH1DeriveParams<'a> {
+    /// Parameters for a derive with the KDF `kdf` over `shared_data` and the peer's point
+    /// `public_data`; both slices must outlive the parameters, which the lifetime enforces.
     pub(crate) fn new(kdf: c_ulong, shared_data: &'a [u8], public_data: &'a [u8]) -> Self {
         // lengths are tens of bytes (SharedInfo, a point), so `as` loses nothing
         Self {
@@ -43,5 +50,24 @@ impl<'a> ECDH1DeriveParams<'a> {
             public_data: public_data.as_ptr(),
             _marker: PhantomData,
         }
+    }
+}
+
+/// The loaded library, finalized on drop so that the next load starts clean.
+pub(crate) struct Library(pub(crate) Pkcs11);
+
+impl Library {
+    /// Loads the library at `path` and initializes it for calls from several threads.
+    pub(crate) fn load(path: String) -> Result<Self> {
+        let pkcs11 = Pkcs11::new(path)?;
+        pkcs11.initialize(CInitializeArgs::new(CInitializeFlags::OS_LOCKING_OK))?;
+        Ok(Library(pkcs11))
+    }
+}
+
+impl Drop for Library {
+    /// `C_Finalize`, which cryptoki never calls by itself; there is nobody to report a failure to.
+    fn drop(&mut self) {
+        let _ = self.0.clone().finalize();
     }
 }
