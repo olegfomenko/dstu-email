@@ -1,9 +1,10 @@
 //! The building blocks of the protocol for the Kotlin apps, through UniFFI (feature `ffi`): the
-//! software key store as an object, and the operations of 4, 5.3 to 5.8 and the `MailApi` encodings
+//! key store (an encrypted file or a token) as an object, and the operations of 4, 5.3 to 5.8 and the `MailApi` encodings
 //! as functions over bytes, text and Unix seconds. The apps put these in order; nothing here
 //! decides a flow. Certificates, requests and CMS values cross as DER, identifiers and points as
 //! bytes, and small records carry the few facts an app shows or stores.
 
+use std::ops::{Deref, DerefMut};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -23,6 +24,7 @@ use crate::api::{header_value, ApiError};
 use crate::auth::EncKeyBinding;
 use crate::keys::backend::{KeyBackend, KeyUsage};
 use crate::keys::soft::{FileStore, SoftBackend};
+use crate::keys::token::backend::TokenBackend;
 use crate::keys::{self, BlobId, MessageId, UserId};
 use crate::message::payload::AttachmentRef;
 use crate::message::receive::{self, Failure, Receiver};
@@ -77,7 +79,7 @@ fn fixed<const N: usize>(bytes: &[u8], what: &str) -> Res<[u8; N]> {
         .map_err(|_| FfiError::Argument(format!("{what} must be {N} bytes")))
 }
 
-fn lock(store: &KeyStore) -> Res<std::sync::MutexGuard<'_, SoftBackend>> {
+fn lock(store: &KeyStore) -> Res<std::sync::MutexGuard<'_, Backend>> {
     store
         .backend
         .lock()
@@ -114,10 +116,66 @@ pub fn now_seconds() -> UnixSeconds {
     time::now()
 }
 
-/// The software key store of local mode: one encrypted file under a 32-byte wrapping key.
+/// The key holder of an identity or a CA: one encrypted file under a 32-byte wrapping key (local
+/// mode), or a DIAMOND 2000 token. Every operation but the token's certificates works on both.
 #[derive(uniffi::Object)]
 pub struct KeyStore {
-    backend: Mutex<SoftBackend>,
+    backend: Mutex<Backend>,
+}
+
+/// What a [`KeyStore`] holds; it derefs to the [`KeyBackend`] both implement.
+enum Backend {
+    Soft(SoftBackend),
+    Token(TokenBackend),
+}
+
+impl Deref for Backend {
+    type Target = dyn KeyBackend;
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Backend::Soft(b) => b,
+            Backend::Token(b) => b,
+        }
+    }
+}
+
+impl DerefMut for Backend {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        match self {
+            Backend::Soft(b) => b,
+            Backend::Token(b) => b,
+        }
+    }
+}
+
+impl Backend {
+    fn token(&self) -> Res<&TokenBackend> {
+        match self {
+            Backend::Token(t) => Ok(t),
+            Backend::Soft(_) => Err(FfiError::Argument("the key store is not a token".into())),
+        }
+    }
+}
+
+/// A user certificate stored on a token: its `CKA_ID` (the key's SKI) and DER.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct TokenCertificate {
+    pub id: Vec<u8>,
+    pub der: Vec<u8>,
+}
+
+/// Prepares the token at `lib_path` (the sisp11 library) for enrolment (5.2.2): the SO PIN goes
+/// from `so_old_pin` to `so_new_pin` and the user PIN is set, which wipes the token.
+#[uniffi::export]
+pub fn token_init(
+    lib_path: String,
+    so_old_pin: String,
+    so_new_pin: String,
+    user_pin: String,
+) -> Res<()> {
+    Ok(TokenBackend::token_init(
+        lib_path, so_old_pin, so_new_pin, user_pin,
+    )?)
 }
 
 /// A key the store generated: its identifier (the SKI of 4.3) and its compressed public point.
@@ -140,8 +198,31 @@ impl KeyStore {
         let key: [u8; 32] = fixed(&wrapping_key, "wrapping key")?;
         let backend = SoftBackend::new(Box::new(FileStore::open(path, &key)?))?;
         Ok(Arc::new(KeyStore {
-            backend: Mutex::new(backend),
+            backend: Mutex::new(Backend::Soft(backend)),
         }))
+    }
+
+    /// The token in the only occupied slot, through the sisp11 library at `lib_path`, logged in
+    /// with the user's `pin`.
+    #[uniffi::constructor]
+    pub fn token(lib_path: String, pin: String) -> Res<Arc<KeyStore>> {
+        Ok(Arc::new(KeyStore {
+            backend: Mutex::new(Backend::Token(TokenBackend::new(lib_path, pin)?)),
+        }))
+    }
+
+    /// Stores a user certificate issued for the token's keys on the token (5.2.14).
+    pub fn store_certificate(&self, der: Vec<u8>) -> Res<()> {
+        Ok(lock(self)?.token()?.store_certificate(&der)?)
+    }
+
+    /// The token's signing or encryption certificate (5.2.15).
+    pub fn certificate(&self, usage: KeyUsage) -> Res<TokenCertificate> {
+        let (id, der) = lock(self)?.token()?.certificate(usage == KeyUsage::Sign)?;
+        Ok(TokenCertificate {
+            id: id.to_vec(),
+            der,
+        })
     }
 
     /// `GenerateKeyPair` (5.2.3).
@@ -172,7 +253,7 @@ impl KeyStore {
                 "at most 1 MiB of randomness per call".into(),
             ));
         }
-        Ok(random::combined(&mut *lock(self)?, n as usize)?.to_vec())
+        Ok(random::combined(&mut **lock(self)?, n as usize)?.to_vec())
     }
 }
 
@@ -248,7 +329,7 @@ pub fn create_ca_root(store: Arc<KeyStore>, name: String, validity: Validity) ->
     let mut backend = lock(&store)?;
     let (key, point) = backend.generate(KeyUsage::Sign)?;
     let subject = cert::ca_name(&name)?;
-    let serial: [u8; 16] = random::combined_array(&mut *backend)?;
+    let serial: [u8; 16] = random::combined_array(&mut **backend)?;
     let root = TbsCertificate::build(&Request {
         kind: Kind::Ca,
         serial: &serial,
@@ -259,7 +340,7 @@ pub fn create_ca_root(store: Arc<KeyStore>, name: String, validity: Validity) ->
         point: &point,
         issuer_ski: &key,
     })?
-    .issue(&mut *backend, &key)?;
+    .issue(&mut **backend, &key)?;
     Ok(CaRoot {
         der: root.to_der()?,
         key_id: key.to_vec(),
@@ -291,7 +372,7 @@ impl UserKeysInfo {
 /// `GenerateKeyPair(sig)`, `GenerateKeyPair(enc)` in `store`.
 #[uniffi::export]
 pub fn generate_user_keys(store: Arc<KeyStore>) -> Res<UserKeysInfo> {
-    let k = UserKeys::generate(&mut *lock(&store)?)?;
+    let k = UserKeys::generate(&mut **lock(&store)?)?;
     Ok(UserKeysInfo {
         user_id: k.user_id.to_vec(),
         sig_key: k.sig_key.to_vec(),
@@ -310,7 +391,7 @@ pub fn certificate_request(
 ) -> Res<Vec<u8>> {
     Ok(keys
         .keys()?
-        .request(&mut *lock(&store)?, &display_name)?
+        .request(&mut **lock(&store)?, &display_name)?
         .to_der()?)
 }
 
@@ -326,7 +407,7 @@ pub struct Binding {
 pub fn enc_key_binding(store: Arc<KeyStore>, keys: UserKeysInfo, now: UnixSeconds) -> Res<Binding> {
     let (binding, signature) = keys
         .keys()?
-        .bind_enc_key(&mut *lock(&store)?, time::generalized(now)?)?;
+        .bind_enc_key(&mut **lock(&store)?, time::generalized(now)?)?;
     Ok(Binding {
         der: binding.to_der()?,
         signature: signature.to_vec(),
@@ -361,7 +442,7 @@ pub fn issue_pair(
     let key: KeyId = fixed(&ca_key, "CA key id")?;
     ca_key_matches(&store, &key, &ca)?;
     let (sig, enc) = applicant.issue(
-        &mut *lock(&store)?,
+        &mut **lock(&store)?,
         &ca,
         &key,
         validity.not_before,
@@ -384,7 +465,7 @@ pub struct PopStart {
 #[uniffi::export]
 pub fn pop_start(store: Arc<KeyStore>, cert_enc_der: Vec<u8>) -> Res<PopStart> {
     let cert_enc = Certificate::from_der(&cert_enc_der)?;
-    let (pop, envelope) = Pop::start(&mut *lock(&store)?, &cert_enc)?;
+    let (pop, envelope) = Pop::start(&mut **lock(&store)?, &cert_enc)?;
     Ok(PopStart {
         challenge: pop.challenge().to_vec(),
         envelope: envelope.to_der()?,
@@ -398,7 +479,7 @@ pub fn pop_answer(store: Arc<KeyStore>, keys: UserKeysInfo, envelope: Vec<u8>) -
     let envelope = crate::cms::EnvelopedData::from_der(&envelope)?;
     Ok(keys
         .keys()?
-        .answer_pop(&mut *lock(&store)?, &curve, &envelope)?
+        .answer_pop(&mut **lock(&store)?, &curve, &envelope)?
         .to_vec())
 }
 
@@ -464,7 +545,7 @@ pub fn issue_crl(
         })
         .collect();
     let tbs = crl::build(&ca, this_update, number, &entries)?;
-    Ok(crl::issue(&mut *lock(&store)?, &key, tbs)?.to_der()?)
+    Ok(crl::issue(&mut **lock(&store)?, &key, tbs)?.to_der()?)
 }
 
 // ---- MailApi bodies (docs/server-api.md): DER in and out ----
@@ -586,7 +667,7 @@ pub fn encode_auth_response(
     }
     let cb: [u8; 32] = fixed(&channel_binding, "channel binding")?;
     let signature = challenge.respond(
-        &mut *lock(&store)?,
+        &mut **lock(&store)?,
         &cert_sig.ski()?,
         &owner(&cert_sig)?,
         &cb,
@@ -741,7 +822,7 @@ pub fn compose_message(
     };
     let mut curve = Curve257::new()?;
     let out = send::compose(
-        &mut *lock(&store)?,
+        &mut **lock(&store)?,
         &mut curve,
         &ca,
         now,
@@ -868,13 +949,14 @@ pub fn open_message(
         ca: &ca,
     };
     let mut curve = Curve257::new()?;
-    let m = receive::verify(&mut *lock(&store)?, &mut curve, now, &me, &envelope).map_err(|f| {
-        FfiError::Protocol(match f {
-            Failure::Rejected(e) => format!("rejected: {e}"),
-            Failure::Invalid(e) => format!("invalid: {e}"),
-            other => format!("{other:?}"),
-        })
-    })?;
+    let m =
+        receive::verify(&mut **lock(&store)?, &mut curve, now, &me, &envelope).map_err(|f| {
+            FfiError::Protocol(match f {
+                Failure::Rejected(e) => format!("rejected: {e}"),
+                Failure::Invalid(e) => format!("invalid: {e}"),
+                other => format!("{other:?}"),
+            })
+        })?;
     let p = &m.payload;
     Ok(ReceivedMessage {
         message_id: p.message_id.as_bytes().to_vec(),
