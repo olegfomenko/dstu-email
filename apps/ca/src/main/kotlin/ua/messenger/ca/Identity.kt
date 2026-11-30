@@ -25,7 +25,10 @@ private val json = Json { prettyPrint = true }
 @Serializable
 data class Server(val host: String, val port: Int, val pinnedCert: String)
 
-/** One pair the CA issued (5.3.2); `revoked` once either certificate went on a CRL. */
+/**
+ * One pair the CA issued (5.3.2); `token` is the serial number of the token the keys are on, null
+ * for an identity file; `revoked` once either certificate went on a CRL.
+ */
 @Serializable
 data class IssuedUser(
     val userId: String,
@@ -34,6 +37,7 @@ data class IssuedUser(
     val serialEnc: String,
     val notAfter: Long,
     var revoked: Boolean = false,
+    val token: String? = null,
 )
 
 @Serializable
@@ -155,27 +159,30 @@ const val MAX_IDENTITY_ENTRY = 1 shl 20
 /**
  * Zips `keys.bin`, `profile.json`, `profile.tag` (the profile's tag under `wrappingKey`) and
  * `kdf.json` (how `wrappingKey` comes from the passphrase) into `file`, readable by the owner only.
+ * A token's handover file has no key store and no passphrase, so `profile.json` alone.
  */
-fun writeIdentityFile(dir: File, file: File, wrappingKey: ByteArray, kdf: Kdf) {
+fun writeIdentityFile(dir: File, file: File, wrappingKey: ByteArray?, kdf: Kdf?) {
     require(!file.exists()) { "${file.absolutePath} exists; choose another name" }
     file.parentFile?.mkdirs()
     // written beside the target and renamed, so a failure leaves no partial identity file
     val tmp = File(file.parentFile, file.name + ".tmp")
     tmp.writeBytes(ByteArray(0))
     ownerOnly(tmp)
-    val tag = profileTag(wrappingKey, File(dir, PROFILE_FILE).readBytes())
+    val tag = wrappingKey?.let { profileTag(it, File(dir, PROFILE_FILE).readBytes()) }
     ZipOutputStream(FileOutputStream(tmp)).use { zip ->
-        for (name in listOf(KEYS_FILE, PROFILE_FILE)) {
+        for (name in if (wrappingKey != null) listOf(KEYS_FILE, PROFILE_FILE) else listOf(PROFILE_FILE)) {
             zip.putNextEntry(ZipEntry(name))
             File(dir, name).inputStream().use { it.copyTo(zip) }
             zip.closeEntry()
         }
-        zip.putNextEntry(ZipEntry(PROFILE_TAG_FILE))
-        zip.write(tag)
-        zip.closeEntry()
-        zip.putNextEntry(ZipEntry(KDF_FILE))
-        zip.write(json.encodeToString(kdf).toByteArray())
-        zip.closeEntry()
+        if (tag != null && kdf != null) {
+            zip.putNextEntry(ZipEntry(PROFILE_TAG_FILE))
+            zip.write(tag)
+            zip.closeEntry()
+            zip.putNextEntry(ZipEntry(KDF_FILE))
+            zip.write(json.encodeToString(kdf).toByteArray())
+            zip.closeEntry()
+        }
     }
     if (!tmp.renameTo(file)) error("cannot write ${file.absolutePath}")
 }

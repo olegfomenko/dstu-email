@@ -48,7 +48,11 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import ua.messenger.protocol.TokenInfo
+import ua.messenger.protocol.tokens
 
 private val ZONE: ZoneId = ZoneId.systemDefault()
 private val FULL: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").withZone(ZONE)
@@ -74,7 +78,7 @@ private fun size(bytes: Long): String = when {
 }
 
 /** The screens before an identity is open. */
-private enum class Start { CHOOSE, IMPORT, OPEN }
+private enum class Start { CHOOSE, IMPORT_CHOICE, IMPORT, TOKEN, OPEN }
 
 @Composable
 fun App() {
@@ -98,8 +102,10 @@ fun App() {
                     Workspace(model)
                 } else {
                     when (start) {
-                        Start.CHOOSE -> ChooseScreen { start = it }
-                        Start.IMPORT -> ImportScreen(model) { start = Start.CHOOSE }
+                        Start.CHOOSE -> ChooseScreen(model) { start = it }
+                        Start.IMPORT_CHOICE -> ImportChoiceScreen(model, go = { start = it }) { start = Start.CHOOSE }
+                        Start.IMPORT -> ImportScreen(model) { start = Start.IMPORT_CHOICE }
+                        Start.TOKEN -> TokenSetupScreen(model) { start = Start.IMPORT_CHOICE }
                         Start.OPEN -> OpenScreen(model) { start = Start.CHOOSE }
                     }
                 }
@@ -138,16 +144,25 @@ private fun FormScreen(model: UserModel, title: String, back: () -> Unit, conten
 }
 
 @Composable
-private fun ChooseScreen(go: (Start) -> Unit) {
+private fun ChooseScreen(model: UserModel, go: (Start) -> Unit) {
     TopBar {
         Text("UA Messenger", style = MaterialTheme.typography.labelLarge)
         NoIdentityPill()
     }
     Box(Modifier.fillMaxSize().padding(40.dp), contentAlignment = Alignment.Center) {
         Column(Modifier.width(560.dp), verticalArrangement = Arrangement.spacedBy(24.dp)) {
+            if (model.tokenRemoved) {
+                Banner(
+                    "The token was removed, so the identity was closed. Plug it in and open it again.", Tone.NEUTRAL,
+                    onDismiss = { model.tokenRemoved = false },
+                )
+            }
             Text("UA Messenger", style = MaterialTheme.typography.headlineSmall)
             Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                ChoiceCard("Import a new identity", Glyph.FILE, primary = true, Modifier.weight(1f)) { go(Start.IMPORT) }
+                ChoiceCard("Import a new identity", Glyph.FILE, primary = true, Modifier.weight(1f)) {
+                    model.tokenRemoved = false
+                    go(Start.IMPORT_CHOICE)
+                }
                 ChoiceCard("Open an existing identity", Glyph.FOLDER, primary = false, Modifier.weight(1f)) { go(Start.OPEN) }
             }
         }
@@ -181,14 +196,120 @@ private fun ImportScreen(model: UserModel, back: () -> Unit) {
 @Composable
 private fun OpenScreen(model: UserModel, back: () -> Unit) {
     var dir by remember { mutableStateOf("") }
-    var passphrase by remember { mutableStateOf("") }
+    var secret by remember { mutableStateOf("") }
+    val folder = dir.takeIf { it.isNotBlank() }?.let { File(it) }
+    val serial = remember(dir) { folder?.let { tokenSerial(it) } }
+    val inFile = remember(dir) { folder?.let { File(it, KEYS_FILE).exists() } == true }
 
     FormScreen(model, "Open an existing identity", back) {
-        Hint("An identity folder opens with the identity's passphrase.")
+        Hint("An identity folder opens with the identity's passphrase, or a token identity with the token's PIN.")
         FolderField("Identity folder", dir) { dir = it }
-        Field("Passphrase", passphrase, password = true) { passphrase = it }
+        when {
+            serial != null -> Chip("On token · $serial", Tone.NEUTRAL)
+            inFile -> Chip("In file", Tone.NEUTRAL)
+        }
+        if (serial != null) {
+            val token = TokenStatus(model)
+            PinField(secret) { secret = it }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                // a token takes 4 to 64 characters, and each PIN it refuses costs an attempt
+                Primary("Open", enabled = token != null && secret.length in 4..64, busy = model.busy) {
+                    folder?.let { model.openToken(it, secret) }
+                }
+                Quiet("Cancel", enabled = !model.busy, onClick = back)
+            }
+        } else {
+            Field("Passphrase", secret, password = true) { secret = it }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Primary("Open", enabled = dir.isNotBlank(), busy = model.busy) { model.open(File(dir), secret) }
+                Quiet("Cancel", enabled = !model.busy, onClick = back)
+            }
+        }
+    }
+}
+
+/** The choice of where a new identity comes from: an identity file, or a token. */
+@Composable
+private fun ImportChoiceScreen(model: UserModel, go: (Start) -> Unit, back: () -> Unit) {
+    FormScreen(model, "Import a new identity", back) {
+        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            ChoiceCard("From an identity file…", Glyph.FILE, primary = false, Modifier.weight(1f)) { go(Start.IMPORT) }
+            ChoiceCard("From a token…", Glyph.TOKEN, primary = false, Modifier.weight(1f)) { go(Start.TOKEN) }
+        }
+    }
+}
+
+/** The token PIN, with what to do when it is forgotten. */
+@Composable
+private fun PinField(pin: String, onChange: (String) -> Unit) {
+    var forgot by remember { mutableStateOf(false) }
+    Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Field("Token PIN", pin, Modifier.width(300.dp), password = true, onChange = onChange)
+        Quiet("Forgot the PIN?") { forgot = true }
+    }
+    if (forgot) {
+        Banner("Contact your CA. Re-enrolment gives you a new UserID.", Tone.NEUTRAL, onDismiss = { forgot = false })
+    }
+}
+
+/**
+ * What is plugged in, as a banner, with the PIN warnings the token reports; the token when it is
+ * the one DIAMOND 2000 an identity needs and its PIN is not locked.
+ */
+@Composable
+private fun TokenStatus(model: UserModel): TokenInfo? {
+    var found by remember { mutableStateOf<Result<List<TokenInfo>>?>(null) }
+    // the library is free only while no identity in this app holds the token
+    LaunchedEffect(Unit) {
+        while (true) {
+            if (!model.busy) found = runCatching { withContext(Dispatchers.IO) { synchronized(TOKEN_LOCK) { tokens(SISP11) } } }
+            delay(1_500)
+        }
+    }
+    val list = found?.getOrNull()
+    val one = list?.singleOrNull()?.takeIf { it.model == "DIAMOND 2000" }
+    when {
+        model.busy -> Banner("Token in use: keep it plugged in.", Tone.NEUTRAL)
+        found == null -> Hint("Looking for tokens…")
+        list == null -> {
+            val error = found?.exceptionOrNull()
+            Banner(if (error is Exception) tokenMessage(error).replaceFirstChar { it.uppercase() } else "$error", Tone.ATTENTION)
+        }
+        list.isEmpty() -> Banner("No token plugged in. Plug in your DIAMOND 2000.", Tone.NEUTRAL)
+        list.size > 1 -> Banner("${list.size} tokens plugged in. Leave only your token plugged in.", Tone.ATTENTION)
+        one == null -> Banner("Not a DIAMOND 2000: found ${list[0].model}, serial ${list[0].serial}.", Tone.ATTENTION)
+        one.pinLocked -> Banner("Token locked, serial ${one.serial}. Contact your CA. Re-enrolment gives you a new UserID.", Tone.BAD)
+        else -> {
+            Banner("Token ready · ${one.model} · serial ${one.serial} · label ${one.label}", Tone.GOOD)
+            if (one.pinFinalTry) {
+                Banner("Final try. The next wrong PIN locks the token, and then only the CA can help.", Tone.BAD)
+            } else if (one.pinCountLow) {
+                Banner("Few PIN attempts remain before the token locks.", Tone.ATTENTION)
+            }
+        }
+    }
+    return one?.takeIf { !it.pinLocked && !model.busy }
+}
+
+/** A new identity from the token plugged in and the handover file the CA gave with it. */
+@Composable
+private fun TokenSetupScreen(model: UserModel, back: () -> Unit) {
+    var file by remember { mutableStateOf("") }
+    var dir by remember { mutableStateOf("") }
+    var pin by remember { mutableStateOf("") }
+
+    FormScreen(model, "Set up from a token", back) {
+        val token = TokenStatus(model)
+        FolderField("Handover file (.$IDENTITY_EXTENSION)", file, folder = false) { file = it }
+        FolderField("New identity folder", dir) { dir = it }
+        PinField(pin) { pin = it }
+        Hint("The handover file is needed only once. Messages and contacts are stored in the folder, not on the token.")
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Primary("Open", enabled = dir.isNotBlank(), busy = model.busy) { model.open(File(dir), passphrase) }
+            Primary(
+                "Set up and open",
+                enabled = token != null && file.isNotBlank() && dir.isNotBlank() && pin.length in 4..64,
+                busy = model.busy,
+            ) { model.setUpToken(File(file), File(dir), pin) }
             Quiet("Cancel", enabled = !model.busy, onClick = back)
         }
     }
@@ -206,6 +327,14 @@ private fun Workspace(model: UserModel) {
         while (true) {
             model.sync()
             delay(30_000)
+        }
+    }
+    if (service.token != null) {
+        LaunchedEffect(service) {
+            while (true) {
+                delay(2_000)
+                model.checkToken()
+            }
         }
     }
     val me = service.profile.userId
@@ -231,6 +360,9 @@ private fun Workspace(model: UserModel) {
                 Sidebar {
                     Text(service.displayName, Modifier.padding(horizontal = 12.dp), style = MaterialTheme.typography.titleMedium)
                     SelectionContainer(Modifier.padding(horizontal = 12.dp)) { Text(grouped(me), color = C.ink2, style = MONO) }
+                    Box(Modifier.padding(horizontal = 12.dp)) {
+                        Chip(service.token?.let { "On token · $it" } ?: "In file", Tone.NEUTRAL)
+                    }
                     Quiet("Copy my UserID", icon = Glyph.COPY) { clipboard.setText(AnnotatedString(me)) }
                     Spacer(Modifier.height(8.dp))
                     Primary("New message", modifier = Modifier.fillMaxWidth(), icon = Glyph.WRITE) { section = Section.COMPOSE }

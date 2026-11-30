@@ -19,6 +19,7 @@ use cryptoki::object::{
     Attribute, AttributeType, CertificateType, KeyType, ObjectClass, ObjectHandle,
 };
 use cryptoki::session::{Session, UserType};
+use cryptoki::slot::TokenInfo;
 use cryptoki::types::AuthPin;
 use der::asn1::OctetString;
 use der::{Decode, Encode};
@@ -49,6 +50,23 @@ impl TokenBackend {
         let session = tb.open_session()?;
         Self::clear_eph(&session)?;
         Ok(tb)
+    }
+
+    /// What every token the library at `path` says of itself, without logging in: what is plugged
+    /// in, before the CA wipes it or the user opens it, and how many PIN attempts are left.
+    pub fn tokens(path: String) -> Result<Vec<TokenInfo>> {
+        let library = Library::load(path)?;
+        let slots = library.0.get_slots_with_token()?;
+        let mut found = Vec::with_capacity(slots.len());
+        for slot in slots {
+            found.push(library.0.get_token_info(slot)?);
+        }
+        Ok(found)
+    }
+
+    /// Whether a token is still plugged in, so an open identity can close when it is pulled out.
+    pub fn present(&self) -> Result<bool> {
+        Ok(!self.library.0.get_slots_with_token()?.is_empty())
     }
 
     /// Prepares a token for enrolment as the security officer (5.3.2): replaces the SO PIN and sets

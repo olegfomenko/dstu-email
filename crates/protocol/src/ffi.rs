@@ -164,6 +164,36 @@ pub struct TokenCertificate {
     pub der: Vec<u8>,
 }
 
+/// A token plugged in, as its own `CK_TOKEN_INFO` names it.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct TokenInfo {
+    pub model: String,
+    pub serial: String,
+    pub label: String,
+    /// The user PIN was mistyped, and few attempts are left before the token locks.
+    pub pin_count_low: bool,
+    /// The next wrong user PIN locks the token.
+    pub pin_final_try: bool,
+    /// The user PIN is locked; only the CA can reset the token.
+    pub pin_locked: bool,
+}
+
+/// Every token the sisp11 library at `lib_path` sees; it fails while a token [`KeyStore`] is open.
+#[uniffi::export]
+pub fn tokens(lib_path: String) -> Res<Vec<TokenInfo>> {
+    Ok(TokenBackend::tokens(lib_path)?
+        .into_iter()
+        .map(|i| TokenInfo {
+            model: i.model().trim().to_string(),
+            serial: i.serial_number().trim().to_string(),
+            label: i.label().trim().to_string(),
+            pin_count_low: i.user_pin_count_low(),
+            pin_final_try: i.user_pin_final_try(),
+            pin_locked: i.user_pin_locked(),
+        })
+        .collect())
+}
+
 /// Prepares the token at `lib_path` (the sisp11 library) for enrolment (5.2.2): the SO PIN goes
 /// from `so_old_pin` to `so_new_pin` and the user PIN is set, which wipes the token.
 #[uniffi::export]
@@ -214,6 +244,11 @@ impl KeyStore {
     /// Stores a user certificate issued for the token's keys on the token (5.2.14).
     pub fn store_certificate(&self, der: Vec<u8>) -> Res<()> {
         Ok(lock(self)?.token()?.store_certificate(&der)?)
+    }
+
+    /// Whether the token is still plugged in; an open token identity closes once it is not.
+    pub fn token_present(&self) -> Res<bool> {
+        Ok(lock(self)?.token()?.present()?)
     }
 
     /// The token's signing or encryption certificate (5.2.15).

@@ -28,16 +28,20 @@ dependencies {
     testImplementation(kotlin("test"))
 }
 
-// Development runs and the tests load libprotocol.dylib from the workspace's release target.
+// Development runs and the tests load libprotocol.dylib from the workspace's release target, and
+// the token's library from its vendored copy.
 val rustLibs = "${projectDir}/../../target/release"
+val sisp11 = "${projectDir}/../../third_party/sisp11/lib/macos-universal/libsisp11.dylib"
 
 tasks.withType<Test> {
     useJUnitPlatform()
     systemProperty("jna.library.path", rustLibs)
+    systemProperty("sisp11.path", sisp11)
 }
 
 tasks.withType<JavaExec> {
     systemProperty("jna.library.path", rustLibs)
+    systemProperty("sisp11.path", sisp11)
 }
 
 compose.desktop {
