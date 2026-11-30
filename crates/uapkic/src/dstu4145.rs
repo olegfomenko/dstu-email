@@ -1,4 +1,4 @@
-//! DSTU 4145-2002 on the m = 257 polynomial-basis curve (`1.2.804.2.1.1.1.1.3.6.1.1.2.6`): key
+//! DSTU 4145-2002 on the m = 257 polynomial-basis curve (`1.2.804.2.1.1.1.1.3.1.1.2.6`): key
 //! generation, compressed points, signatures and cofactor Diffie-Hellman.
 //!
 //! All byte strings are little-endian, as the library produces them and as the national format requires.

@@ -32,7 +32,7 @@
         - [5.2.7 Destroy key (object) `Destroy(hObject)`](#527-destroy-key-object-destroyhobject)
         - [5.2.8 Sign message `Sign(hash)`](#528-sign-message-signhash)
         - [5.2.9 Derive key encryption key
-          `DeriveKEK(hPrivate, point, sharedInfo, role)`](#529-derive-key-encryption-key-derivekekhprivate-point-sharedinfo-role)
+          `DeriveKEK(hPrivate, point, ukm, role)`](#529-derive-key-encryption-key-derivekekhprivate-point-ukm-role)
         - [5.2.10 Get random bytes `Random(n)`](#5210-get-random-bytes-randomn)
         - [5.2.11 Import content encryption key `ImportCEK(cek)`](#5211-import-content-encryption-key-importcekcek)
         - [5.2.12 Wrap content encryption key `WrapCEK(hKek, hCek)`](#5212-wrap-content-encryption-key-wrapcekhkek-hcek)
@@ -306,18 +306,18 @@ TBSCertificate ::= SEQUENCE {
   extensions       [3] EXPLICIT Extensions }
 ```
 
-| Field                                                                                 | User `SK_sig` cert (`Cert_sig`)                                                                                                                                                                                           | User `SK_enc` cert (`Cert_enc`)                                                                                                                                                                                           | CA cert (`CA_root`)                                                                                                                                                                                                       |
-|---------------------------------------------------------------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| version                                                                               | v3                                                                                                                                                                                                                        | v3                                                                                                                                                                                                                        | v3                                                                                                                                                                                                                        |
-| serialNumber                                                                          | 128-bit random                                                                                                                                                                                                            | 128-bit random                                                                                                                                                                                                            | 128-bit random                                                                                                                                                                                                            |
-| signature                                                                             | `Dstu4145WithDstu7564(256)pb`                                                                                                                                                                                             | `Dstu4145WithDstu7564(256)pb`                                                                                                                                                                                             | `Dstu4145WithDstu7564(256)pb`                                                                                                                                                                                             |
-| subject ([4.4](#44-userid))                                                           | `UID=<UserID base32>, CN=<display name>`                                                                                                                                                                                  | `UID=<UserID base32>, CN=<display name>`                                                                                                                                                                                  | `CN=<org> Mail CA`                                                                                                                                                                                                        |
-| subjectPublicKeyInfo                                                                  | Alg: `Dstu4145WithDstu7564(256)pb`<br><br>Param: `DSTU4145Params { namedCurve 1.2.804.2.1.1.1.1.3.6.1.1.2.6 }`, no `dke`<br><br>Key: OCTET STRING with the compressed point, little-endian ([5.12.6](#5126-byte-layouts)) | Alg: `Dstu4145WithDstu7564(256)pb`<br><br>Param: `DSTU4145Params { namedCurve 1.2.804.2.1.1.1.1.3.6.1.1.2.6 }`, no `dke`<br><br>Key: OCTET STRING with the compressed point, little-endian ([5.12.6](#5126-byte-layouts)) | Alg: `Dstu4145WithDstu7564(256)pb`<br><br>Param: `DSTU4145Params { namedCurve 1.2.804.2.1.1.1.1.3.6.1.1.2.6 }`, no `dke`<br><br>Key: OCTET STRING with the compressed point, little-endian ([5.12.6](#5126-byte-layouts)) |
-| validity                                                                              | CA policy, e.g. 2 years                                                                                                                                                                                                   | CA policy, e.g. 2 years                                                                                                                                                                                                   | ≥ the longest certificate it issues, e.g. 10 years                                                                                                                                                                        |
-| basicConstraints                                                                      | `cA = FALSE`                                                                                                                                                                                                              | `cA = FALSE`                                                                                                                                                                                                              | `cA = TRUE, pathLen = 0`                                                                                                                                                                                                  |
-| keyUsage                                                                              | `digitalSignature`                                                                                                                                                                                                        | `keyAgreement`                                                                                                                                                                                                            | `keyCertSign`, `cRLSign`                                                                                                                                                                                                  |
-| subjectKeyIdentifier ([4.3](#43-subject-key-identifier-ski)) / authorityKeyIdentifier | Both                                                                                                                                                                                                                      | Both                                                                                                                                                                                                                      | Only SKI                                                                                                                                                                                                                  |
-| Other extensions                                                                      | none allowed                                                                                                                                                                                                              | none allowed                                                                                                                                                                                                              | none allowed                                                                                                                                                                                                              |
+| Field                                                                                 | User `SK_sig` cert (`Cert_sig`)                                                                                                                                                                                         | User `SK_enc` cert (`Cert_enc`)                                                                                                                                                                                         | CA cert (`CA_root`)                                                                                                                                                                                                     |
+|---------------------------------------------------------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| version                                                                               | v3                                                                                                                                                                                                                      | v3                                                                                                                                                                                                                      | v3                                                                                                                                                                                                                      |
+| serialNumber                                                                          | 128-bit random                                                                                                                                                                                                          | 128-bit random                                                                                                                                                                                                          | 128-bit random                                                                                                                                                                                                          |
+| signature                                                                             | `Dstu4145WithDstu7564(256)pb`                                                                                                                                                                                           | `Dstu4145WithDstu7564(256)pb`                                                                                                                                                                                           | `Dstu4145WithDstu7564(256)pb`                                                                                                                                                                                           |
+| subject ([4.4](#44-userid))                                                           | `UID=<UserID base32>, CN=<display name>`                                                                                                                                                                                | `UID=<UserID base32>, CN=<display name>`                                                                                                                                                                                | `CN=<org> Mail CA`                                                                                                                                                                                                      |
+| subjectPublicKeyInfo                                                                  | Alg: `Dstu4145WithDstu7564(256)pb`<br><br>Param: `DSTU4145Params { namedCurve 1.2.804.2.1.1.1.1.3.1.1.2.6 }`, no `dke`<br><br>Key: OCTET STRING with the compressed point, little-endian ([5.12.6](#5126-byte-layouts)) | Alg: `Dstu4145WithDstu7564(256)pb`<br><br>Param: `DSTU4145Params { namedCurve 1.2.804.2.1.1.1.1.3.1.1.2.6 }`, no `dke`<br><br>Key: OCTET STRING with the compressed point, little-endian ([5.12.6](#5126-byte-layouts)) | Alg: `Dstu4145WithDstu7564(256)pb`<br><br>Param: `DSTU4145Params { namedCurve 1.2.804.2.1.1.1.1.3.1.1.2.6 }`, no `dke`<br><br>Key: OCTET STRING with the compressed point, little-endian ([5.12.6](#5126-byte-layouts)) |
+| validity                                                                              | CA policy, e.g. 2 years                                                                                                                                                                                                 | CA policy, e.g. 2 years                                                                                                                                                                                                 | ≥ the longest certificate it issues, e.g. 10 years                                                                                                                                                                      |
+| basicConstraints                                                                      | `cA = FALSE`                                                                                                                                                                                                            | `cA = FALSE`                                                                                                                                                                                                            | `cA = TRUE, pathLen = 0`                                                                                                                                                                                                |
+| keyUsage                                                                              | `digitalSignature`                                                                                                                                                                                                      | `keyAgreement`                                                                                                                                                                                                          | `keyCertSign`, `cRLSign`                                                                                                                                                                                                |
+| subjectKeyIdentifier ([4.3](#43-subject-key-identifier-ski)) / authorityKeyIdentifier | Both                                                                                                                                                                                                                    | Both                                                                                                                                                                                                                    | Only SKI                                                                                                                                                                                                                |
+| Other extensions                                                                      | none allowed                                                                                                                                                                                                            | none allowed                                                                                                                                                                                                            | none allowed                                                                                                                                                                                                            |
 
 ## 4.3 Subject Key Identifier (SKI)
 
@@ -351,7 +351,8 @@ signature binds both keys to one identity.
 
 The Certificate Authority key is stored inside a dedicated DIAMOND token and used only on an offline or isolated
 machine, only to issue user certificates ([5.3.2](#532-initialization)) and to sign Certificate Revocation Lists (CRLs,
-[5.4](#54-revocation)). Clients pin the CA root certificate `CA_root` (shipped with the app).
+[5.4](#54-revocation)). Clients pin the CA root certificate `CA_root`, which the CA hands to each user with the token,
+in a file together with the server details ([5.3.2](#532-initialization)).
 
 ## 4.6 Certificate management
 
@@ -428,13 +429,14 @@ static CK_KEY_TYPE         ktKalyna256    = CKK_KALYNA_BLOCK256;
 static CK_CERTIFICATE_TYPE ctX509         = CKC_X_509;
 static CK_ULONG            kekLen         = 32;
 
-/* DER OID 1.2.804.2.1.1.1.1.3.6.1.1.2.6: DSTU 4145 curve m = 257, polynomial basis */
-static CK_BYTE EC_PARAMS[] = { 0x06, 0x0E, 0x2A, 0x86, 0x24, 0x02, 0x01, 0x01,
-                               0x01, 0x01, 0x03, 0x06, 0x01, 0x01, 0x02, 0x06 };
+/* DER OID 1.2.804.2.1.1.1.1.3.1.1.2.6: DSTU 4145 curve m = 257, polynomial basis (5.12.2) */
+static CK_BYTE EC_PARAMS[] = { 0x06, 0x0D, 0x2A, 0x86, 0x24, 0x02, 0x01, 0x01,
+                               0x01, 0x01, 0x03, 0x01, 0x01, 0x02, 0x06 };
                                
 /*Human-readable names for vendor tools*/                               
 static CK_UTF8CHAR LABEL_SIG[] = "mail-sig";
 static CK_UTF8CHAR LABEL_ENC[] = "mail-enc";
+static CK_UTF8CHAR LABEL_EPH[] = "mail-eph";
 #define LABEL_LEN (sizeof(LABEL_SIG) - 1)
 
 /*DSTU 4145 key generation; no mechanism parameters, the curve comes from `CKA_EC_PARAMS`*/
@@ -485,13 +487,13 @@ Next, we open a session to the token. Expect `CKR_OK` and a session handle.
 
 ```c
 CK_SESSION_HANDLE hSession;
-rv = C_OpenSession(slots[0], CKF_SERIAL_SESSION, NULL_PTR, NULL_PTR, &hSession);
+rv = C_OpenSession(slots[0], CKF_SERIAL_SESSION | CKF_RW_SESSION, NULL_PTR, NULL_PTR, &hSession);
 ```
 
-The `slots[0]` argument represents the single slot we found before. `CKF_SERIAL_SESSION` is mandatory in PKCS #11. A
-read-only session is enough for normal work: it creates only session objects. Registration adds `CKF_RW_SESSION`
-([5.2.2](#522-initialize-new-token-inittoken)). The `NULL_PTR`, `NULL_PTR`: no application pointer and no notification
-callback. The `&hSession` receives the session handle used by every later call.
+The `slots[0]` argument represents the single slot we found before. `CKF_SERIAL_SESSION` is mandatory in PKCS #11.
+`CKF_RW_SESSION` is needed even for normal work: sending stores the ephemeral pair as token objects
+([5.2.4](#524-generate-new-ephemeral-key-generateephemeral)). The `NULL_PTR`, `NULL_PTR`: no application pointer and no
+notification callback. The `&hSession` receives the session handle used by every later call.
 
 After we have obtained the session in `hSession`, we have to unlock the private keys with the PIN. Expect `CKR_OK`;
 `CKR_PIN_INCORRECT` / `CKR_PIN_LOCKED` are shown to the user.
@@ -520,24 +522,12 @@ The `NULL_PTR` argument of `C_Finalize` is the required value of `pReserved`.
 
 ### 5.2.2 Initialize new token `InitToken`
 
-First, we erase the new token and set the security-officer PIN. After receiving the slot we execute `C_InitToken`.
-Expect `CKR_OK`.
+The DIAMOND 2000 arrives with its security-officer account initialized by the manufacturer, once for the token's life,
+so `C_InitToken` is not used: the token refuses it (`CKR_DEVICE_ERROR`). Initializing a token here means taking it over:
+replacing the security-officer (SO) PIN and setting a new user PIN, which wipes everything the user had on it.
 
-**`C_InitToken`**
-
-```c
-CK_UTF8CHAR tokenLabel[32];
-memset(tokenLabel, ' ', sizeof(tokenLabel));
-memcpy(tokenLabel, "mail", 4); // Example label padded with spaces
-
-rv = C_InitToken(slotID, soPin, soPinLen, tokenLabel);
-```
-
-The `slotID` argument is the slot of the new token. The `soPin`, `soPinLen` are the security-officer PIN, chosen and
-kept by the CA: only the CA can re-initialize or unblock the token.
-
-Next, we open a read-write session and log in as the security officer, the only role allowed to set the user PIN. Expect
-`CKR_OK` for both calls.
+First, we open a read-write session and log in as the security officer with the SO PIN in force, the manufacturer's on
+a new token. Expect `CKR_OK` for both calls.
 
 **`C_OpenSession`, `C_Login`**
 
@@ -546,9 +536,18 @@ rv = C_OpenSession(slotID, CKF_SERIAL_SESSION | CKF_RW_SESSION, NULL_PTR, NULL_P
 rv = C_Login(hSession, CKU_SO, soPin, soPinLen);
 ```
 
-`CKF_RW_SESSION` is needed because registration creates token objects. `CKU_SO` is the security-officer role.
+`CKF_RW_SESSION` is needed to change the PINs. `CKU_SO` is the security-officer role.
 
-Next, we set the user PIN. Expect `CKR_OK`.
+Next, we replace the SO PIN with one chosen and kept by the CA. Expect `CKR_OK`.
+
+**`C_SetPIN`**
+
+```c
+rv = C_SetPIN(hSession, soPin, soPinLen, newSoPin, newSoPinLen);
+```
+
+Next, we set the user PIN. Expect `CKR_OK`. The token removes every object the user had (keys, certificates, data) and
+frees their memory, as checked on a DIAMOND 2000 with firmware 8.5.
 
 **`C_InitPIN`**
 
@@ -557,6 +556,10 @@ rv = C_InitPIN(hSession, userPin, userPinLen);
 ```
 
 The `userPin`, `userPinLen` are typed by the user on the registration workstation; the CA does not see them.
+
+The security officer may create no objects on this token (`CKR_DEVICE_ERROR`), so everything enrolment stores is
+written as the user. Any failure during enrolment is handled by starting again from this section; once `C_SetPIN` has
+succeeded, the SO PIN in force is the new one.
 
 Finally, we end the security-officer login.
 
@@ -635,7 +638,7 @@ cannot be part of the generation template. The `&idAttribute`, `1` are one attri
 
 ### 5.2.4 Generate new ephemeral key `GenerateEphemeral`
 
-We generate a fresh key pair `(e, E)` per message. Expect `CKR_OK` and two session object handles.
+We generate a fresh key pair `(e, E)` per message. Expect `CKR_OK` and two object handles.
 
 **`C_GenerateKeyPair`**
 
@@ -643,20 +646,22 @@ We generate a fresh key pair `(e, E)` per message. Expect `CKR_OK` and two sessi
 CK_ATTRIBUTE publicTemplate[] = {
     { CKA_CLASS,     &clsPublic,  sizeof(clsPublic)  },
     { CKA_KEY_TYPE,  &ktDstu4145, sizeof(ktDstu4145) },
-    { CKA_TOKEN,     &no,         sizeof(no)         },
+    { CKA_TOKEN,     &yes,        sizeof(yes)        },
     { CKA_EC_PARAMS, EC_PARAMS,   sizeof(EC_PARAMS)  },
     { CKA_VERIFY,    &no,         sizeof(no)         },
     { CKA_DERIVE,    &no,         sizeof(no)         },
+    { CKA_LABEL,     LABEL_EPH,   LABEL_LEN          },
 };
 CK_ATTRIBUTE privateTemplate[] = {
     { CKA_CLASS,       &clsPrivate, sizeof(clsPrivate) },
     { CKA_KEY_TYPE,    &ktDstu4145, sizeof(ktDstu4145) },
-    { CKA_TOKEN,       &no,         sizeof(no)         },
+    { CKA_TOKEN,       &yes,        sizeof(yes)        },
     { CKA_PRIVATE,     &yes,        sizeof(yes)        },
     { CKA_SENSITIVE,   &yes,        sizeof(yes)        },
     { CKA_EXTRACTABLE, &no,         sizeof(no)         },
     { CKA_SIGN,        &no,         sizeof(no)         },
     { CKA_DERIVE,      &yes,        sizeof(yes)        },
+    { CKA_LABEL,       LABEL_EPH,   LABEL_LEN          },
 };
 CK_OBJECT_HANDLE hEphPublic, hEphPrivate;
 rv = C_GenerateKeyPair(hSession, &MECH_KEYGEN,
@@ -666,8 +671,11 @@ rv = C_GenerateKeyPair(hSession, &MECH_KEYGEN,
 ```
 
 The call differs from `GenerateKeyPair` ([5.2.3](#523-generate-new-key-pair-generatekeypairusage)) only in the
-templates: `CKA_TOKEN = no` makes both keys session objects that disappear with the session, and the private key may
-only derive.
+templates: the private key may only derive, and both keys carry `LABEL_EPH`. The token refuses session key pairs
+(`CKA_TOKEN = no` gives `CKR_TEMPLATE_INCONSISTENT`), so the pair is stored and then destroyed
+([5.2.7](#527-destroy-key-object-destroyhobject)) right after the last KEK is derived, on every path. A failed destroy
+is an error, since a kept `e` would undo the per-message key. An interrupted send (the token pulled, the client
+stopped) can still leave one, so the client destroys every `LABEL_EPH` object when it opens the token.
 
 ### 5.2.5 Search for the key `FindKey(keyClass, id)`
 
@@ -730,7 +738,8 @@ point of m = 257 in any encoding, so `CKR_BUFFER_TOO_SMALL` would mean an unexpe
 
 ### 5.2.7 Destroy key (object) `Destroy(hObject)`
 
-We remove a session object (ephemeral key, KEK, CEK) right after use, instead of waiting for the session to close.
+We remove a per-message object (ephemeral key pair, KEK, CEK) right after use, instead of waiting for the session to
+close.
 Expect `CKR_OK`.
 
 **`C_DestroyObject`**
@@ -767,7 +776,7 @@ rv = C_Sign(hSession, hash, 32, signature, &signatureLen);
 The `hash`, `32` are the Kupyna-256 hash computed by the client. The `signature` buffer of 128 bytes is larger than any
 expected signature. The `&signatureLen` is the buffer size on input and the signature length on output.
 
-### 5.2.9 Derive key encryption key `DeriveKEK(hPrivate, point, sharedInfo, role)`
+### 5.2.9 Derive key encryption key `DeriveKEK(hPrivate, point, ukm, role)`
 
 We compute the KEK inside the token: cofactor DH, then `Dstu7564kdf` ([5.9](#59-key-derivation)); the shared secret Z
 never leaves the token. Expect `CKR_OK` and a KEK handle.
@@ -776,8 +785,8 @@ never leaves the token. Expect `CKR_OK` and a KEK handle.
 
 ```c
 CK_ECDH1_DERIVE_PARAMS dhParams = { CKD_KUPYNA256_KDF,
-                                    sharedInfoLen, sharedInfo,
-                                    pointLen,      point };
+                                    ukmLen,   ukm,
+                                    pointLen, point };
                                     
 CK_MECHANISM mechDerive = { CKM_DSTU4145_ECDH_COFACTOR_DERIVE, &dhParams, sizeof(dhParams) };
 
@@ -803,8 +812,10 @@ rv = C_DeriveKey(hSession, &mechDerive, hPrivate, kekTemplate, COUNT(kekTemplate
 
 The `CKM_DSTU4145_ECDH_COFACTOR_DERIVE` mechanism is cofactor DH, matching the OID
 `id-dhSinglePass-cofactorDH-Dstu7564kdf-scheme`; it rejects small-subgroup points. In `dhParams`: `CKD_KUPYNA256_KDF` is
-the KDF; `sharedInfo`, `sharedInfoLen` are `DER(SharedInfo)` ([5.9](#59-key-derivation)), 95 bytes with UKM or 27 bytes
-without; `point`, `pointLen` are the other party's public point in the token's format (the sender passes the recipient's
+the KDF; `ukm`, `ukmLen` are the 64-byte UKM, or `NULL_PTR`, 0 without one. The token builds `DER(SharedInfo)`
+([5.9](#59-key-derivation)) itself from the UKM and the fixed `keyInfo` and `suppPubInfo` (5.12.4), so the client passes
+only the UKM of the `SharedInfo` it uses; `point`, `pointLen` are the other party's public point in the token's format (
+the sender passes the recipient's
 key from `Cert_enc`, the recipient passes `E` from `originatorKey`,
 [OriginatorIdentifierOrKey](#originatoridentifierorkey)). The `hPrivate` is the ephemeral `e` for the sender and
 `SK_enc` (from `FindKey`, [5.2.5](#525-search-for-the-key-findkeykeyclass-id)) for the recipient. The `role` is
@@ -866,7 +877,7 @@ rv = C_WrapKey(hSession, &MECH_WRAP, hKek, hCek, wrapped, &wrappedLen);
 ```
 
 The `hKek` comes from `DeriveKEK(/*...*/, ROLE_WRAP)`
-([5.2.9](#529-derive-key-encryption-key-derivekekhprivate-point-sharedinfo-role)), and `hCek` from `ImportCEK`
+([5.2.9](#529-derive-key-encryption-key-derivekekhprivate-point-ukm-role)), and `hCek` from `ImportCEK`
 ([5.2.11](#5211-import-content-encryption-key-importcekcek)). The `wrapped` buffer of 128 bytes is larger than the
 result. The `&wrappedLen` is the buffer size on input and the length on output.
 
@@ -895,7 +906,7 @@ rv = C_UnwrapKey(hSession, &MECH_WRAP, hKek, wrapped, wrappedLen,
 ```
 
 The `hKek` comes from `DeriveKEK(/*...*/, ROLE_UNWRAP)`
-([5.2.9](#529-derive-key-encryption-key-derivekekhprivate-point-sharedinfo-role)). The `wrapped`, `wrappedLen` are the
+([5.2.9](#529-derive-key-encryption-key-derivekekhprivate-point-ukm-role)). The `wrapped`, `wrappedLen` are the
 `encryptedKey` of the recipient's own `RecipientEncryptedKey` ([RecipientEncryptedKeys](#recipientencryptedkeys)), 96
 bytes. The `cekTemplate` makes the CEK readable (`CKA_SENSITIVE = no`), because the content is decrypted on the host.
 The `&hCek` receives the CEK as a session object.
@@ -1010,8 +1021,8 @@ registration stops and both certificates are discarded, reaching neither the tok
 The `env` is an `EnvelopedData` ([5.6.2](#562-envelopeddata)) built exactly as for a message, with one recipient,
 except that `encryptedContentInfo.contentType` is `id-data` and the content is the 32-byte `challenge` instead of a
 `SignedData`. The CA plays the sender on its own token ([5.7](#57-sending-protocol)): `GenerateEphemeral`
-([5.2.4](#524-generate-new-ephemeral-key-generateephemeral)), `DeriveKEK(e, PK_enc, si, wrap)`
-([5.2.9](#529-derive-key-encryption-key-derivekekhprivate-point-sharedinfo-role)) with a fresh UKM in `si`, `ImportCEK`
+([5.2.4](#524-generate-new-ephemeral-key-generateephemeral)), `DeriveKEK(e, PK_enc, ukm, wrap)`
+([5.2.9](#529-derive-key-encryption-key-derivekekhprivate-point-ukm-role)) with a fresh `ukm`, `ImportCEK`
 and `WrapCEK` of a random CEK ([5.2.11](#5211-import-content-encryption-key-importcekcek),
 [5.2.12](#5212-wrap-content-encryption-key-wrapcekhkek-hcek)), and the challenge encrypted under the CEK. The user side
 is the receiving protocol ([5.8](#58-receiving-protocol), checks 1–3 of [5.8.1](#581-verification-order)): the user
@@ -1026,11 +1037,11 @@ sequenceDiagram
     actor User
     actor CA
     participant TCA as CA token
-    CA ->> TCA: GenerateEphemeral, DeriveKEK(e, PK_enc, si, wrap),<br/>ImportCEK(cek), WrapCEK
+    CA ->> TCA: GenerateEphemeral, DeriveKEK(e, PK_enc, ukm, wrap),<br/>ImportCEK(cek), WrapCEK
     TCA -->> CA: E, encryptedKey
     CA ->> CA: env = EnvelopedData(Cert_enc, Kalyna-CFB-encrypt(cek, iv, challenge))
     CA ->> User: env
-    User ->> TU: DeriveKEK(SK_enc, E, si, unwrap), UnwrapCEK(encryptedKey)
+    User ->> TU: DeriveKEK(SK_enc, E, ukm, unwrap), UnwrapCEK(encryptedKey)
     TU -->> User: CEK
     User ->> User: v = Kalyna-CFB-decrypt(CEK, iv, encryptedContent)
     User -->> CA: v
@@ -1061,7 +1072,8 @@ steps:
 
 Finally, the CA stores both certificates on the user token
 ([5.2.14](#5214-save-certificate-after-it-was-issued-storecertificateusage-cert)) and hands them to the server, which
-adds them to the directory ([4.6](#46-certificate-management)).
+adds them to the directory ([4.6](#46-certificate-management)). With the token, the user receives a file holding
+`CA_root` and the server details ([4.5](#45-ca)).
 
 ```mermaid
 sequenceDiagram
@@ -1675,11 +1687,11 @@ sequenceDiagram
     T -->> C: hEphPublic, hEphPrivate
     C ->> T: PublicPoint(hEphPublic)
     T -->> C: E (token format)
-    C ->> C: E to compressed little-endian for originatorKey, si = DER(SharedInfo with UKM)
+    C ->> C: E to compressed little-endian for originatorKey, fresh ukm
 
     loop each recipient R, sender included
         C ->> C: PK_R from Cert_enc(R) to token point format
-        C ->> T: DeriveKEK(hEphPrivate, PK_R, si, ROLE_WRAP)
+        C ->> T: DeriveKEK(hEphPrivate, PK_R, ukm, ROLE_WRAP)
         T -->> C: hKek
         C ->> T: WrapCEK(hKek, hCek)
         T -->> C: wrapped_R
@@ -1743,8 +1755,8 @@ sequenceDiagram
     loop each OuterEnvelope
         C ->> C: Find own entry with rid = SKI(Cert_enc)
         C ->> C: Validate E (on curve, not infinity, order n)
-        C ->> C: E to token point format, si = DER(SharedInfo with kari.ukm)
-        C ->> T: DeriveKEK(hSkEnc, E, si, ROLE_UNWRAP)
+        C ->> C: E to token point format, ukm = kari.ukm
+        C ->> T: DeriveKEK(hSkEnc, E, ukm, ROLE_UNWRAP)
         T -->> C: hKek
         C ->> T: UnwrapCEK(hKek, wrapped_own)
         T -->> C: CEK
@@ -1769,22 +1781,22 @@ sequenceDiagram
 
 ### 5.8.1 Verification order
 
-| #  | Check                                                                                                                                                                                                        | On failure                                                         |
-|----|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|--------------------------------------------------------------------|
-| 1  | DER well-formed; known `version` and `suiteId`; algorithms exactly as in present document                                                                                                                    | REJECTED                                                           |
-| 2  | Own `rid` present; `E` valid ([5.11](#511-public-point-validation))                                                                                                                                          | REJECTED                                                           |
-| 3  | `DeriveKEK` ([5.2.9](#529-derive-key-encryption-key-derivekekhprivate-point-sharedinfo-role)) + `UnwrapCEK` ([5.2.13](#5213-unwrap-content-encryption-key-unwrapcekhkek-wrapped)) succeed (wrap check value) | REJECTED                                                           |
-| 4  | Decrypted content is a well-formed `SignedData`                                                                                                                                                              | REJECTED                                                           |
-| 5  | `Cert_sig` in SignedData passes path validation to the pinned CA ([4.5](#45-ca))                                                                                                                             | INVALID                                                            |
-| 6  | Signature valid under the public key of the carried `Cert_sig`, whose SKI equals `SignerInfo.sid`; `messageDigest` matches `eContent`                                                                        | INVALID                                                            |
-| 7  | `Payload.from` = `UserID` of `Cert_sig` ([4.4](#44-userid))                                                                                                                                                  | INVALID                                                            |
-| 8  | `Payload.version`, `suiteId`, `messageId` = outer values ([5.6.1](#561-outerenvelope)); `date` = `signingTime`; `to ∪ {from}` = outer `recipients`; `blobId`s in index order = outer `blobIds`               | INVALID                                                            |
-| 9  | Own `UserID` in outer `recipients`                                                                                                                                                                           | INVALID                                                            |
-| 10 | `Payload.date` in [now − TTL − skew, now + skew] ([5.12.1](#5121-sizes-and-times))                                                                                                                           | INVALID                                                            |
-| 11 | Sender's `Cert_sig` is in the directory ([4.6](#46-certificate-management)) (lookup no older than `T_dir`, [5.12.1](#5121-sizes-and-times))                                                                  | SENDER_REVOKED (or UNKNOWN_STATUS if the directory is unreachable) |
-| 12 | `(from, messageId)` not accepted before within `T_dup` ([5.12.1](#5121-sizes-and-times)); the client SHOULD keep accepted pairs for `T_dup` across sessions                                                  | DUPLICATE (dropped silently)                                       |
-| —  | All checks passed                                                                                                                                                                                            | VALID                                                              |
-|    |                                                                                                                                                                                                              |                                                                    |
+| #  | Check                                                                                                                                                                                                 | On failure                                                         |
+|----|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|--------------------------------------------------------------------|
+| 1  | DER well-formed; known `version` and `suiteId`; algorithms exactly as in present document                                                                                                             | REJECTED                                                           |
+| 2  | Own `rid` present; `E` valid ([5.11](#511-public-point-validation))                                                                                                                                   | REJECTED                                                           |
+| 3  | `DeriveKEK` ([5.2.9](#529-derive-key-encryption-key-derivekekhprivate-point-ukm-role)) + `UnwrapCEK` ([5.2.13](#5213-unwrap-content-encryption-key-unwrapcekhkek-wrapped)) succeed (wrap check value) | REJECTED                                                           |
+| 4  | Decrypted content is a well-formed `SignedData`                                                                                                                                                       | REJECTED                                                           |
+| 5  | `Cert_sig` in SignedData passes path validation to the pinned CA ([4.5](#45-ca))                                                                                                                      | INVALID                                                            |
+| 6  | Signature valid under the public key of the carried `Cert_sig`, whose SKI equals `SignerInfo.sid`; `messageDigest` matches `eContent`                                                                 | INVALID                                                            |
+| 7  | `Payload.from` = `UserID` of `Cert_sig` ([4.4](#44-userid))                                                                                                                                           | INVALID                                                            |
+| 8  | `Payload.version`, `suiteId`, `messageId` = outer values ([5.6.1](#561-outerenvelope)); `date` = `signingTime`; `to ∪ {from}` = outer `recipients`; `blobId`s in index order = outer `blobIds`        | INVALID                                                            |
+| 9  | Own `UserID` in outer `recipients`                                                                                                                                                                    | INVALID                                                            |
+| 10 | `Payload.date` in [now − TTL − skew, now + skew] ([5.12.1](#5121-sizes-and-times))                                                                                                                    | INVALID                                                            |
+| 11 | Sender's `Cert_sig` is in the directory ([4.6](#46-certificate-management)) (lookup no older than `T_dir`, [5.12.1](#5121-sizes-and-times))                                                           | SENDER_REVOKED (or UNKNOWN_STATUS if the directory is unreachable) |
+| 12 | `(from, messageId)` not accepted before within `T_dup` ([5.12.1](#5121-sizes-and-times)); the client SHOULD keep accepted pairs for `T_dup` across sessions                                           | DUPLICATE (dropped silently)                                       |
+| —  | All checks passed                                                                                                                                                                                     | VALID                                                              |
+|    |                                                                                                                                                                                                       |                                                                    |
 
 Attachments: `H(blob)` MUST equal `blobHash` ([AttachmentRef](#attachmentref)) before decryption; otherwise the
 attachment is rejected.
@@ -1793,7 +1805,7 @@ attachment is rejected.
 
 According to `Dstu7564kdf` we leverage the KDF protocol on the basis of DSTU ISO/IEC 11770-3. The token computes it
 inside `C_DeriveKey` with `CKD_KUPYNA256_KDF`
-([5.2.9](#529-derive-key-encryption-key-derivekekhprivate-point-sharedinfo-role)). Expect the same 32-byte KEK on the
+([5.2.9](#529-derive-key-encryption-key-derivekekhprivate-point-ukm-role)). Expect the same 32-byte KEK on the
 sender and the recipient side.
 
 Using the private key `d` of one side and the public key `P` of another side we compute a shared secret `K = d·h·P`,
@@ -1857,7 +1869,7 @@ A point `P = (x, y)` on the m = 257 curve ([4.2](#42-certificate-profile)) is va
 A compressed point ([4.2](#42-certificate-profile)) is decompressed first, the decompression in turn succeeds only for a
 point on the curve, so check 3 reduces to a successful decompression, and check 4 still applies. The checks are made by
 the client or the CA software itself. The token's own rejection of invalid
-points ([5.2.9](#529-derive-key-encryption-key-derivekekhprivate-point-sharedinfo-role), [3.1.2](#312-users-token)) is a
+points ([5.2.9](#529-derive-key-encryption-key-derivekekhprivate-point-ukm-role), [3.1.2](#312-users-token)) is a
 second line of defense. A point that fails validation is a malformed structure: the message is
 REJECTED ([5.8.1](#581-verification-order)), the recipient is not sent to, or the registration stops.
 
@@ -1883,7 +1895,7 @@ REJECTED ([5.8.1](#581-verification-order)), the recipient is not sent to, or th
 | KEK                                     | 32 B                    |
 | UKM (`entityUInfo`)                     | 64 B                    |
 | Wrapped CEK (`encryptedKey`)            | 96 B                    |
-| Raw DSTU 4145 signature from the token  | 64 B (TBC, 5.12.6)      |
+| Raw DSTU 4145 signature from the token  | 64 B, as on the wire    |
 | Signature on the wire                   | 64 B, `r` LE ‖ `s` LE   |
 | Digest to field element                 | little-endian, 256 bits |
 | Compressed public point (m = 257)       | 33 B, little-endian     |
@@ -1894,29 +1906,35 @@ REJECTED ([5.8.1](#581-verification-order)), the recipient is not sent to, or th
 
 ### 5.12.2 Object identifiers
 
-| Name                                            | OID                           |
-|-------------------------------------------------|-------------------------------|
-| `Dstu4145WithDstu7564(256)pb`                   | 1.2.804.2.1.1.1.1.3.6.1.1     |
-| DSTU 4145 named curve m = 257, polynomial basis | 1.2.804.2.1.1.1.1.3.6.1.1.2.6 |
-| Kupyna-256 (`id-Dstu7564-256`)                  | 1.2.804.2.1.1.1.1.2.2.1       |
-| Kupyna-256-KMAC (DSTU 7564 keyed mode)          | TBD                           |
-| `id-Dstu7624cfb(256)` (Kalyna-256/256-CFB)      | 1.2.804.2.1.1.1.1.1.3.3.2     |
-| `id-dhSinglePass-cofactorDH-Dstu7564kdf-scheme` | 1.2.804.2.1.1.1.1.3.7         |
-| `id-dstu7624-wrap` (`Dstu7624Wrap`)             | 1.2.804.2.1.1.1.1.1.3.11      |
-| `id-signedData`                                 | 1.2.840.113549.1.7.2          |
-| `id-envelopedData`                              | 1.2.840.113549.1.7.3          |
-| `id-contentType`                                | 1.2.840.113549.1.9.3          |
-| `id-messageDigest`                              | 1.2.840.113549.1.9.4          |
-| `id-signingTime`                                | 1.2.840.113549.1.9.5          |
-| `id-data`                                       | 1.2.840.113549.1.7.1          |
-| `id-ce-subjectKeyIdentifier`                    | 2.5.29.14                     |
-| `id-ce-keyUsage`                                | 2.5.29.15                     |
-| `id-ce-basicConstraints`                        | 2.5.29.19                     |
-| `id-ce-cRLNumber`                               | 2.5.29.20                     |
-| `id-ce-cRLReasons` (`reasonCode`)               | 2.5.29.21                     |
-| `id-ce-authorityKeyIdentifier`                  | 2.5.29.35                     |
-| `id-at-commonName` (`CN`)                       | 2.5.4.3                       |
-| `userId` (`UID`, RFC 4519)                      | 0.9.2342.19200300.100.1.1     |
+| Name                                            | OID                         |
+|-------------------------------------------------|-----------------------------|
+| `Dstu4145WithDstu7564(256)pb`                   | 1.2.804.2.1.1.1.1.3.6.1.1   |
+| DSTU 4145 named curve m = 257, polynomial basis | 1.2.804.2.1.1.1.1.3.1.1.2.6 |
+| Kupyna-256 (`id-Dstu7564-256`)                  | 1.2.804.2.1.1.1.1.2.2.1     |
+| Kupyna-256-KMAC (DSTU 7564 keyed mode)          | TBD                         |
+| `id-Dstu7624cfb(256)` (Kalyna-256/256-CFB)      | 1.2.804.2.1.1.1.1.1.3.3.2   |
+| `id-dhSinglePass-cofactorDH-Dstu7564kdf-scheme` | 1.2.804.2.1.1.1.1.3.7       |
+| `id-dstu7624-wrap` (`Dstu7624Wrap`)             | 1.2.804.2.1.1.1.1.1.3.11    |
+| `id-signedData`                                 | 1.2.840.113549.1.7.2        |
+| `id-envelopedData`                              | 1.2.840.113549.1.7.3        |
+| `id-contentType`                                | 1.2.840.113549.1.9.3        |
+| `id-messageDigest`                              | 1.2.840.113549.1.9.4        |
+| `id-signingTime`                                | 1.2.840.113549.1.9.5        |
+| `id-data`                                       | 1.2.840.113549.1.7.1        |
+| `id-ce-subjectKeyIdentifier`                    | 2.5.29.14                   |
+| `id-ce-keyUsage`                                | 2.5.29.15                   |
+| `id-ce-basicConstraints`                        | 2.5.29.19                   |
+| `id-ce-cRLNumber`                               | 2.5.29.20                   |
+| `id-ce-cRLReasons` (`reasonCode`)               | 2.5.29.21                   |
+| `id-ce-authorityKeyIdentifier`                  | 2.5.29.35                   |
+| `id-at-commonName` (`CN`)                       | 2.5.4.3                     |
+| `userId` (`UID`, RFC 4519)                      | 0.9.2342.19200300.100.1.1   |
+
+The curve OID is the registered DSTU 4145 named-curve OID, which UAPKI and the DIAMOND 2000 token know; one OID serves
+certificates and the token's `CKA_EC_PARAMS` (5.2.1). The signature algorithm keeps its own arc
+(`Dstu4145WithDstu7564(256)pb`). Earlier drafts named the curve `1.2.804.2.1.1.1.1.3.6.1.1.2.6`, which UAPKI does not
+define and the token refuses as an unknown curve; certificates and identity files issued with it no longer validate, so
+a CA created before the change has to be created again and its users enrolled again.
 
 ### 5.12.3 Strings and labels
 
@@ -1927,8 +1945,8 @@ REJECTED ([5.8.1](#581-verification-order)), the recipient is not sent to, or th
 | `SessionTokenBody.context` | `"MAIL-SESSION-v1"`                                          |
 | TLS exporter label         | `"EXPORTER-Channel-Binding"`, empty context, 32 B (RFC 9266) |
 | `body.mediaType`           | `"text/plain; charset=utf-8"`                                |
-| Token label                | `"mail"`, space-padded to 32 B                               |
-| Key / certificate labels   | `"mail-sig"`, `"mail-enc"`                                   |
+| Token label                | not set: the manufacturer's stays (5.2.2)                    |
+| Key / certificate labels   | `"mail-sig"`, `"mail-enc"`; ephemeral pair `"mail-eph"`      |
 | UserID text form           | base32, lowercase, no padding                                |
 | CA subject                 | `CN=<org> Mail CA`                                           |
 | User subject               | `UID=<UserID base32>, CN=<display name>`                     |
@@ -1957,7 +1975,7 @@ REJECTED ([5.8.1](#581-verification-order)), the recipient is not sent to, or th
 | `DER(SharedInfo)` length                                      | 95 B with UKM, 27 B without                                                             |
 | `IV1` (`Dstu7624Wrap` outer IV, Order No. 687 item 15)        | `6973271D6E611D06616715046C65504C2020004F6D68011F65610C0C73734714` (hex, as serialized) |
 | Cofactor `h` (m = 257 curve)                                  | 4                                                                                       |
-| `EC_PARAMS` (DER of the curve OID)                            | `06 0E 2A 86 24 02 01 01 01 01 03 06 01 01 02 06`                                       |
+| `EC_PARAMS` (DER of the curve OID, 5.12.2)                    | `06 0D 2A 86 24 02 01 01 01 01 03 01 01 02 06`                                          |
 | Server TLS                                                    | TLS 1.3 only (RFC 9846); ECDSA P-384 end-entity certificate pinned in the app; no 0-RTT |
 
 ### 5.12.5 PKCS #11 constants (sisp11 v1.12, `pkcs11t-ua.h`)
@@ -2024,8 +2042,8 @@ plain byte string: `messageDigest`, `blobHash`, SKI and UserID are compared byte
 
 `ZZ` in the KDF input ([5.9](#59-key-derivation)) is the one big-endian value of this document: the 33 bytes of the
 x-coordinate most significant first, as the UAPKI library hashes it. The token's `CKD_KUPYNA256_KDF`
-([5.2.9](#529-derive-key-encryption-key-derivekekhprivate-point-sharedinfo-role)) is expected to agree; to be confirmed
-on the token.
+([5.2.9](#529-derive-key-encryption-key-derivekekhprivate-point-ukm-role)) agrees: checked on a DIAMOND 2000
+(firmware 8.5) against this KDF in software.
 
 # 6. Assumptions and known problems
 

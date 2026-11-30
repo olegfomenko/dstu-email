@@ -2,6 +2,7 @@
 //! (`docs/spec_v0.1.md` 5.2). Every call opens its own logged-in session and closes it on return,
 //! so session objects (ephemeral keys, KEKs, CEKs) never outlive the call.
 
+use crate::cms::kdf::UKM_LEN;
 use crate::error::{Error, Result};
 use crate::keys::backend::{KeyBackend, KeyUsage};
 use crate::keys::point_from_bytes;
@@ -26,9 +27,7 @@ use uapkic::dstu4145::{CompressedPoint, Curve257, Signature};
 // Constants (key, cert and data labels)
 const LABEL_SIG: &str = "mail-sig";
 const LABEL_ENC: &str = "mail-enc";
-const LABEL_CA: &str = "mail-ca";
-const LABEL_SERVER: &str = "mail-server";
-const APPLICATION: &str = "ua-messenger";
+const LABEL_EPH: &str = "mail-eph";
 
 /// The token in the only slot with a token, used with the user PIN.
 pub struct TokenBackend {
@@ -39,30 +38,30 @@ pub struct TokenBackend {
 impl TokenBackend {
     /// Loads the library at `path` and logs in once with `user_pin`, so that a wrong PIN fails here
     /// and not in every later call, each of which would use up one of the token's PIN attempts.
+    /// Also destroys any ephemeral pair an interrupted `wrap_cek` left (the token was pulled, the
+    /// app died): its private key must not outlive the message it was made for.
     pub fn new(path: String, user_pin: String) -> Result<TokenBackend> {
         let library = Library::load(path)?;
         let tb = TokenBackend {
             library,
             user_pin: AuthPin::new(user_pin.into()),
         };
-        // Check connection and login
-        tb.open_session()?;
+        let session = tb.open_session()?;
+        Self::clear_eph(&session)?;
         Ok(tb)
     }
 
-    /// Prepares a token for enrolment as the security officer (5.3.2): replaces the SO PIN, sets
-    /// the user PIN, which also wipes the user's objects, then stores the trusted CA certificate
-    /// and the server details. The manufacturer initialized the SO account once for the token's
-    /// life, so `C_InitToken` is not used. Any failure of enrolment is handled by running this
-    /// again from the start; once `set_pin` has succeeded, `so_old_pin` of that run is the new
-    /// SO PIN.
+    /// Prepares a token for enrolment as the security officer (5.3.2): replaces the SO PIN and sets
+    /// the user PIN, which also wipes every object the user had. The manufacturer initialized the
+    /// SO account once for the token's life, so `C_InitToken` is not used, and the token lets the
+    /// SO create no objects: the CA certificate and the server details travel in a file of their
+    /// own. Any failure of enrolment is handled by running this again from the start; once
+    /// `set_pin` has succeeded, `so_old_pin` of that run is the new SO PIN.
     pub fn token_init(
         path: String,
         so_old_pin: String,
         so_new_pin: String,
         user_new_pin: String,
-        ca_root: &[u8],
-        server_data: &[u8],
     ) -> Result<()> {
         let library = Library::load(path)?;
 
@@ -80,36 +79,6 @@ impl TokenBackend {
         session.login(UserType::So, Some(&so_old_pin))?;
         session.set_pin(&so_old_pin, &so_new_pin)?; // set for current user (So)
         session.init_pin(&user_new_pin)?; // new user PIN + wipe of all user objects
-
-        // Bind token to CA certificate
-        let ca = Certificate::from_der(ca_root)?;
-
-        if ca.inspect(&Curve257::new()?)? != Kind::Ca {
-            return Err(Error::Storage("not a CA certificate".to_string()));
-        }
-
-        session.create_object(&[
-            Attribute::Class(ObjectClass::CERTIFICATE),
-            Attribute::CertificateType(CertificateType::X_509),
-            Attribute::Token(true),
-            Attribute::Private(false),
-            Attribute::Trusted(true), // only the security officer may set this
-            Attribute::Modifiable(false),
-            Attribute::Id(ca.ski()?.to_vec()),
-            Attribute::Label(LABEL_CA.into()),
-            Attribute::Subject(ca.tbs_certificate.subject.to_der()?),
-            Attribute::Value(ca_root.to_vec()),
-        ])?;
-
-        // Bind token to server details
-        session.create_object(&[
-            Attribute::Class(ObjectClass::DATA),
-            Attribute::Token(true),
-            Attribute::Private(false),
-            Attribute::Application(APPLICATION.into()),
-            Attribute::Label(LABEL_SERVER.into()),
-            Attribute::Value(server_data.to_vec()),
-        ])?;
 
         Ok(())
     }
@@ -157,37 +126,6 @@ impl TokenBackend {
         session.create_object(&cert_template)?;
 
         Ok(())
-    }
-
-    /// The CA certificate (DER) and the server details (the bytes given) that `token_init` stored.
-    /// Only a certificate the security officer marked trusted counts as the CA certificate.
-    pub fn info(&self) -> Result<(Vec<u8>, Vec<u8>)> {
-        let session = self.open_session()?;
-
-        let ca = session.find_objects(&[
-            Attribute::Class(ObjectClass::CERTIFICATE),
-            Attribute::Label(LABEL_CA.into()),
-            Attribute::Trusted(true),
-        ])?;
-
-        if ca.is_empty() {
-            return Err(Error::Storage("no CA cert found".to_string()));
-        }
-
-        let server = session.find_objects(&[
-            Attribute::Class(ObjectClass::DATA),
-            Attribute::Application(APPLICATION.into()),
-            Attribute::Label(LABEL_SERVER.into()),
-        ])?;
-
-        if server.is_empty() {
-            return Err(Error::Storage("no server info found".to_string()));
-        }
-
-        Ok((
-            Self::get_value_by_object(&session, ca[0])?,
-            Self::get_value_by_object(&session, server[0])?,
-        ))
     }
 
     /// The user's signing (`is_sig`) or encryption certificate: its `CKA_ID` and DER (5.2.15).
@@ -269,11 +207,12 @@ impl TokenBackend {
     }
 
     /// The KEK of 5.2.9: cofactor DH between `private` and the peer's `point`, then the Kupyna-256
-    /// KDF over `shared_info_der`. It may only wrap (`is_wrap`, sender) or only unwrap (recipient).
+    /// KDF, which takes only `ukm` and builds the `SharedInfo` of 5.9 itself. It may only wrap
+    /// (`is_wrap`, sender) or only unwrap (recipient).
     fn derive_kek(
         session: &Session,
         private: ObjectHandle,
-        shared_info_der: &[u8],
+        ukm: &[u8; UKM_LEN],
         point: &CompressedPoint,
         is_wrap: bool,
     ) -> Result<ObjectHandle> {
@@ -292,8 +231,7 @@ impl TokenBackend {
 
         let point_bytes = OctetString::new(point.as_slice())?.to_der()?;
 
-        let ecdh_params =
-            ECDH1DeriveParams::new(CKD_KUPYNA256_KDF, shared_info_der, point_bytes.as_slice());
+        let ecdh_params = ECDH1DeriveParams::new(CKD_KUPYNA256_KDF, ukm, point_bytes.as_slice());
 
         let ecdh_mech = Mechanism::VendorDefined(VendorDefinedMechanism::new::<ECDH1DeriveParams>(
             MechanismType::new_vendor_defined(CKM_DSTU4145_ECDH_COFACTOR_DERIVE)?,
@@ -303,6 +241,14 @@ impl TokenBackend {
         let kek = session.derive_key(&ecdh_mech, private, &kek_template)?;
 
         Ok(kek)
+    }
+
+    /// Destroys every object labelled `mail-eph`: an ephemeral pair an interrupted `wrap_cek` left.
+    fn clear_eph(session: &Session) -> Result<()> {
+        for object in session.find_objects(&[Attribute::Label(LABEL_EPH.into())])? {
+            session.destroy_object(object)?;
+        }
+        Ok(())
     }
 }
 
@@ -431,11 +377,13 @@ impl KeyBackend for TokenBackend {
     }
 
     /// The sender's path of 5.7 on the token: one ephemeral pair, then a KEK and a wrap per
-    /// recipient. All of them are session objects, destroyed when the session closes on return.
+    /// recipient. The token refuses session key pairs, so the ephemeral pair is a token object,
+    /// destroyed at the end; after a failure it stays until the next `new` clears it. The KEKs
+    /// and the CEK are session objects.
     fn wrap_cek(
         &mut self,
         recipients: &[CompressedPoint],
-        shared_info_der: &[u8],
+        ukm: &[u8; UKM_LEN],
         cek: &CEK,
     ) -> Result<(CompressedPoint, Vec<WrappedCEK>)> {
         let session = self.open_session()?;
@@ -445,7 +393,8 @@ impl KeyBackend for TokenBackend {
         let pub_key_template = vec![
             Attribute::Class(ObjectClass::PUBLIC_KEY),
             Attribute::KeyType(KeyType::new_vendor_defined(CKK_DSTU4145)?),
-            Attribute::Token(false),
+            Attribute::Token(true),
+            Attribute::Label(LABEL_EPH.into()),
             Attribute::EcParams(DSTU4145_CURVE_M257_PB.to_der()?),
             Attribute::Verify(false),
             Attribute::Derive(false),
@@ -454,7 +403,8 @@ impl KeyBackend for TokenBackend {
         let priv_key_template = vec![
             Attribute::Class(ObjectClass::PRIVATE_KEY),
             Attribute::KeyType(KeyType::new_vendor_defined(CKK_DSTU4145)?),
-            Attribute::Token(false),
+            Attribute::Token(true),
+            Attribute::Label(LABEL_EPH.into()),
             Attribute::Private(true),
             Attribute::Sensitive(true),
             Attribute::Extractable(false),
@@ -472,10 +422,10 @@ impl KeyBackend for TokenBackend {
         )?;
 
         let originator = Self::get_pubkey_by_object(&session, e_pub_obj)?;
-        let mut wrapped: Vec<[u8; 96]> = Vec::with_capacity(recipients.len());
+        let mut wrapped = Vec::with_capacity(recipients.len());
 
         for peer in recipients {
-            let kek_obj = Self::derive_kek(&session, e_prv_obj, shared_info_der, peer, true)?;
+            let kek_obj = Self::derive_kek(&session, e_prv_obj, ukm, peer, true)?;
 
             let wrap = session.wrap_key(
                 &Mechanism::VendorDefined(VendorDefinedMechanism::new::<()>(
@@ -492,6 +442,9 @@ impl KeyBackend for TokenBackend {
             );
         }
 
+        // only this call's pair: another process sending from the same token may hold its own
+        session.destroy_object(e_prv_obj)?;
+        session.destroy_object(e_pub_obj)?;
         Ok((originator, wrapped))
     }
 
@@ -501,7 +454,7 @@ impl KeyBackend for TokenBackend {
         &mut self,
         id: &KeyId,
         originator: &CompressedPoint,
-        shared_info_der: &[u8],
+        ukm: &[u8; UKM_LEN],
         wrapped: &[u8],
     ) -> Result<CEK> {
         let session = self.open_session()?;
@@ -513,7 +466,8 @@ impl KeyBackend for TokenBackend {
             Attribute::Private(true),
             Attribute::Sensitive(true),
             Attribute::Extractable(false),
-            Attribute::Sign(false),
+            // no `Sign(false)`: the token stores CKA_SIGN = TRUE on a key generated with
+            // `Sign(false)` and `Derive(true)` (DIAMOND 2000, firmware 8.5), so it never matches
             Attribute::Derive(true),
             Attribute::Decrypt(false),
             Attribute::Unwrap(false),
@@ -524,7 +478,7 @@ impl KeyBackend for TokenBackend {
             return Err(Error::Storage("unknown key_id".to_string()));
         }
 
-        let kek_obj = Self::derive_kek(&session, objects[0], shared_info_der, originator, false)?;
+        let kek_obj = Self::derive_kek(&session, objects[0], ukm, originator, false)?;
 
         let cek_template = vec![
             Attribute::Class(ObjectClass::SECRET_KEY),

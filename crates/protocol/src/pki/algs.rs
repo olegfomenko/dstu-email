@@ -12,9 +12,10 @@ use crate::error::{require, Result};
 /// `Dstu4145WithDstu7564(256)pb`: the signature algorithm and the public key algorithm.
 pub const DSTU4145_WITH_KUPYNA256_PB: ObjectIdentifier =
     ObjectIdentifier::new_unwrap("1.2.804.2.1.1.1.1.3.6.1.1");
-/// DSTU 4145 named curve m = 257, polynomial basis.
+/// DSTU 4145 named curve m = 257, polynomial basis: the registered named-curve OID, which the token
+/// also takes in `CKA_EC_PARAMS` (5.12.2).
 pub const DSTU4145_CURVE_M257_PB: ObjectIdentifier =
-    ObjectIdentifier::new_unwrap("1.2.804.2.1.1.1.1.3.6.1.1.2.6");
+    ObjectIdentifier::new_unwrap("1.2.804.2.1.1.1.1.3.1.1.2.6");
 /// Kupyna-256, `id-Dstu7564-256`.
 pub const KUPYNA256: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.804.2.1.1.1.1.2.2.1");
 /// `id-Dstu7624cfb(256)`, Kalyna-256/256-CFB.

@@ -6,9 +6,10 @@
 use zeroize::Zeroizing;
 
 use super::storage::SecretStore;
+use crate::cms::kdf::{self, SharedInfo, UKM_LEN};
 use crate::error::{Error, Result};
 use crate::keys::backend::{KeyBackend, KeyUsage};
-use crate::{cms::kdf, key_id, KeyId, WrappedCEK, CEK, KEK};
+use crate::{key_id, KeyId, WrappedCEK, CEK, KEK};
 use uapkic::dstu4145::{CompressedPoint, Curve257, PrivateKey, Signature, SCALAR_LEN};
 use uapkic::{drbg, wrap};
 
@@ -42,16 +43,16 @@ impl SoftBackend {
         self.load(id)?.ok_or(Error::UnknownKey)
     }
 
-    /// Cofactor DH with `peer`, then the KDF of 5.9.
+    /// Cofactor DH with `peer`, then the KDF of 5.9 over the `SharedInfo` of `ukm`.
     fn kek(
         &self,
         d: &PrivateKey,
         peer: &CompressedPoint,
-        shared_info_der: &[u8],
+        ukm: &[u8; UKM_LEN],
     ) -> Result<Zeroizing<KEK>> {
         let peer = self.curve.decompress(peer)?;
         let z = Zeroizing::new(self.curve.ecdh_cofactor(d, &peer)?);
-        Ok(Zeroizing::new(kdf::kek(&z, shared_info_der)?))
+        Ok(Zeroizing::new(kdf::kek(&z, &SharedInfo::der(Some(ukm))?)?))
     }
 }
 
@@ -83,14 +84,14 @@ impl KeyBackend for SoftBackend {
     fn wrap_cek(
         &mut self,
         recipients: &[CompressedPoint],
-        shared_info_der: &[u8],
+        ukm: &[u8; UKM_LEN],
         cek: &CEK,
     ) -> Result<(CompressedPoint, Vec<WrappedCEK>)> {
         let e = Zeroizing::new(self.curve.generate_private_key()?);
         let originator = self.curve.compress(&self.curve.public_key(&e)?)?;
         let mut wrapped = Vec::with_capacity(recipients.len());
         for peer in recipients {
-            let kek = self.kek(&e, peer, shared_info_der)?;
+            let kek = self.kek(&e, peer, ukm)?;
             wrapped.push(wrap::wrap_cek(&kek, cek)?);
         }
         Ok((originator, wrapped))
@@ -100,11 +101,11 @@ impl KeyBackend for SoftBackend {
         &mut self,
         id: &KeyId,
         originator: &CompressedPoint,
-        shared_info_der: &[u8],
+        ukm: &[u8; UKM_LEN],
         wrapped: &[u8],
     ) -> Result<CEK> {
         let d = self.scalar(id)?;
-        let kek = self.kek(&d, originator, shared_info_der)?;
+        let kek = self.kek(&d, originator, ukm)?;
         Ok(wrap::unwrap_cek(&kek, wrapped)?)
     }
 

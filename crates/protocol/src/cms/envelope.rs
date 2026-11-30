@@ -10,7 +10,7 @@ use uapkic::dstu4145::{CompressedPoint, Curve257};
 use uapkic::kalyna;
 use zeroize::Zeroizing;
 
-use crate::cms::kdf::{SharedInfo, UKM_LEN};
+use crate::cms::kdf::UKM_LEN;
 use crate::cms::{
     EncryptedContentInfo, EnvelopedData, KeyAgreeRecipientIdentifier, KeyAgreeRecipientInfo,
     OriginatorIdentifierOrKey, OriginatorPublicKey, RecipientEncryptedKey, RecipientInfo,
@@ -56,9 +56,8 @@ impl EnvelopedData {
         ukm: &[u8; UKM_LEN],
     ) -> Result<EnvelopedData> {
         require(!recipients.is_empty(), "recipients empty")?;
-        let shared_info = SharedInfo::der(Some(ukm))?;
         let points: Vec<CompressedPoint> = recipients.iter().map(|r| r.point).collect();
-        let (originator, wrapped) = backend.wrap_cek(&points, &shared_info, cek)?;
+        let (originator, wrapped) = backend.wrap_cek(&points, ukm, cek)?;
         require(
             wrapped.len() == recipients.len(),
             "one wrapped CEK per recipient",
@@ -212,9 +211,7 @@ impl EnvelopedData {
             .encrypted_content
             .as_ref()
             .ok_or(Error::Profile("encryptedContent absent"))?;
-        let shared_info = SharedInfo::der(Some(&ukm))?;
-        let cek =
-            Zeroizing::new(backend.unwrap_cek(own_key, &originator, &shared_info, &wrapped)?);
+        let cek = Zeroizing::new(backend.unwrap_cek(own_key, &originator, &ukm, &wrapped)?);
         Ok(kalyna::cfb_decrypt(&cek, &iv, ciphertext.as_bytes())?)
     }
 }
