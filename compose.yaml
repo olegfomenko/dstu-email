@@ -1,6 +1,8 @@
-# Development stack: Postgres and the mail server. ./env holds the files the CA app exports
-# (ca_root.der, tls-cert.pem, tls-key.pem); `make env` adds the configuration through the server
-# image; `make up` starts both services.
+# Postgres and the mail server. ./env holds the files the CA app exports (ca_root.der,
+# tls-cert.pem, tls-key.pem); `make env` adds the configuration through the server image; `make up`
+# starts both services. The server image is the one CI publishes
+# (.github/workflows/server-image.yml), pulled by `make up`; `make up IMAGE=build` builds the same
+# image here instead.
 
 services:
   db:
@@ -21,7 +23,10 @@ services:
     build:
       context: .
       dockerfile: crates/server/Dockerfile
-    image: ua-messenger/mail-server
+    # SERVER_TAG picks a published build: master (the default), a version (1.2.3) or sha-<commit>
+    image: ghcr.io/olegfomenko/dstu-email/mail-server:${SERVER_TAG:-master}
+    # CI publishes x86-64 only; a Mac runs it under emulation
+    platform: linux/amd64
     restart: unless-stopped
     depends_on:
       db:

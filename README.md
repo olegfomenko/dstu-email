@@ -54,7 +54,18 @@ The server's integration tests are skipped here; see below.
 
 ### Server
 
-Requirements: Docker with Compose. The server image carries the build, OpenSSL and the env preparation.
+Requirements: Docker with Compose. The server image carries the binaries, OpenSSL and the env preparation. CI
+publishes it to the GitHub Container Registry on every push to `master` and on version tags
+(`.github/workflows/server-image.yml`), and `make up` pulls it: `SERVER_TAG` picks a build (`master` by default, a
+version such as `1.2.3`, or `sha-<commit>`). The package is private, so log in once with a token that can read
+packages:
+
+```bash
+docker login ghcr.io -u <GitHub user>
+```
+
+`make up IMAGE=build` builds the same image from this checkout (`crates/server/Dockerfile`) instead; it is x86-64, as
+published, so a Mac builds and runs it under emulation.
 
 How to run:
 
