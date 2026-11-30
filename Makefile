@@ -4,7 +4,8 @@
 #
 #   make env      write ./env/mail-server.toml; ca_root.der, tls-cert.pem and tls-key.pem must be
 #                 there first: the CA app exports them ("Export server files")
-#   make up       build the image, prepare the env, start Postgres and the server
+#   make up       pull the published server image (or build it, IMAGE=build), prepare the env,
+#                 start Postgres and the server
 #   make down     stop the stack (the database volume stays; `make clean` removes everything)
 #   make logs     follow the server log
 #   make ca-app   build the CA app and open its disk image (apps/ca/build/UA Messenger CA.dmg) to
@@ -12,20 +13,25 @@
 #   make user-app the same for the user app (apps/user/build/UA Messenger.dmg)
 #   make apps     both
 #
-# Variables: LISTEN (host address:port, default 127.0.0.1:8443).
+# Variables: LISTEN (host address:port, default 127.0.0.1:8443), SERVER_TAG (the published image's
+# tag, default master), IMAGE (pull, the default, or build: from this checkout).
 
 COMPOSE ?= docker compose
 ENV_DIR  = env
+IMAGE   ?= pull
 # The apps build on a JDK 25 registered with macOS (for example `brew install --cask corretto@25`);
 # without one, JAVA_HOME as set is used.
 JDK25 := $(shell /usr/libexec/java_home -F -v 25 2>/dev/null)
 
-.PHONY: build env up down logs clean apps ca-app user-app rust-lib
+.PHONY: pull build env up down logs clean apps ca-app user-app rust-lib
+
+pull:
+	$(COMPOSE) pull server
 
 build:
 	$(COMPOSE) build server
 
-env: build
+env: $(IMAGE)
 	$(COMPOSE) run --rm --no-deps server prepare-env
 
 up: env

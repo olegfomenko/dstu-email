@@ -47,6 +47,8 @@ class UserModel(private val scope: CoroutineScope) {
         private set
     var syncing: Boolean by mutableStateOf(false)
         private set
+    /** A token identity closed because its token was pulled out, until the user dismisses it. */
+    var tokenRemoved: Boolean by mutableStateOf(false)
     /** When the last mail check succeeded, in epoch seconds. */
     var checkedAt: Long? by mutableStateOf(null)
         private set
@@ -96,6 +98,36 @@ class UserModel(private val scope: CoroutineScope) {
     fun open(dir: File, passphrase: String) = work("Open") {
         adopt(UserService.open(dir, passphrase))
         null
+    }
+
+    /** The identity on the token plugged in, set up from its handover `file` in the new `dir`. */
+    fun setUpToken(file: File, dir: File, pin: String) = work("Set up") {
+        adopt(UserService.setUpToken(dir, file, pin))
+        null
+    }
+
+    /** The token identity in `dir`, opened with the token's PIN. */
+    fun openToken(dir: File, pin: String) = work("Open") {
+        adopt(UserService.openToken(dir, pin))
+        null
+    }
+
+    /**
+     * Closes a token identity whose token was pulled out: no slot holds a token, or the library
+     * says it is gone. Any other failure of the check leaves the identity open.
+     */
+    fun checkToken() {
+        val s = service ?: return
+        if (s.token == null || busy) return
+        scope.launch {
+            val check = runCatching { calls.withLock { withContext(Dispatchers.IO) { s.tokenPresent() } } }
+            val text = check.exceptionOrNull()?.message ?: ""
+            val gone = check.getOrNull() == false || "not present" in text || "was removed" in text
+            if (gone && service === s && !busy) {
+                close()
+                tokenRemoved = true
+            }
+        }
     }
 
     /** Makes `s` the open identity; it is closed if that fails, as when the window went meanwhile. */

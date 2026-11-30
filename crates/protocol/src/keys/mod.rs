@@ -5,6 +5,7 @@ pub mod backend;
 pub mod point;
 pub mod random;
 pub mod soft;
+pub mod token;
 
 use der::asn1::{BitString, OctetString};
 use der::{Decode, Encode};
@@ -66,6 +67,14 @@ pub fn point_from_bit_string(key: &BitString) -> Result<CompressedPoint> {
         .as_bytes()
         .try_into()
         .map_err(|_| Error::Profile("public key length"))
+}
+
+/// The 33-byte compressed point from a byte slice using  DER OCTET STRING
+pub fn point_from_bytes(bytes: &[u8]) -> Result<CompressedPoint> {
+    OctetString::from_der(bytes)?
+        .as_bytes()
+        .try_into()
+        .map_err(|_| Error::Profile("EC point length"))
 }
 
 /// The compressed point of a `SubjectPublicKeyInfo` that matches the profile (4.2). The point is

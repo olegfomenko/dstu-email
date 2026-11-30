@@ -17,8 +17,9 @@ import ua.messenger.protocol.validateUserCertificate
 
 /**
  * What the user app keeps on disk, in an owner-only identity folder the user chooses: `keys.bin`,
- * `profile.json` and `kdf.json` from the identity file, `state.json` (contacts, mailbox cursor), and
- * the received messages, decrypted, in `messages/`. Bytes in JSON are hex.
+ * `profile.json` and `kdf.json` from the identity file, or for a token identity `profile.json` from
+ * the handover file and `token` (the token's serial number) instead; `state.json` (contacts,
+ * mailbox cursor), and the received messages, decrypted, in `messages/`. Bytes in JSON are hex.
  */
 private val json = Json { prettyPrint = true; ignoreUnknownKeys = true }
 
@@ -27,6 +28,8 @@ const val PROFILE_FILE = "profile.json"
 const val STATE_FILE = "state.json"
 const val IDENTITY_EXTENSION = "uaid"
 const val PROFILE_TAG_FILE = "profile.tag"
+/** In a token identity's folder: the serial number of the token its keys are on. */
+const val TOKEN_FILE = "token"
 
 /** The most an identity file's entry may hold; `keys.bin` and `profile.json` are a few KiB. */
 private const val MAX_IDENTITY_ENTRY = 1 shl 20
@@ -50,6 +53,9 @@ private fun ZipFile.entry(file: File, name: String): ByteArray {
  * count the file carries; a wrong passphrase gives a key the file's tag then refuses.
  */
 fun identityKey(file: File, passphrase: String): ByteArray = ZipFile(file).use { zip ->
+    require(zip.getEntry(KEYS_FILE) != null) {
+        "${file.name} is a token's handover file: import it with From a token…"
+    }
     requireNotNull(zip.getEntry(KDF_FILE)) {
         "${file.name} has no passphrase: it was made by an older CA app; enrol the user again"
     }
@@ -69,7 +75,10 @@ private fun kdfKey(kdfJson: ByteArray, passphrase: String): ByteArray {
 private val HOST = Regex("[A-Za-z0-9.:-]{1,253}")
 
 /** What an identity folder holds; a folder with none of them can take a new identity. */
-private val IDENTITY_FILES = listOf(KEYS_FILE, "$KEYS_FILE.lock", PROFILE_FILE, KDF_FILE, STATE_FILE, "messages")
+private val IDENTITY_FILES = listOf(KEYS_FILE, "$KEYS_FILE.lock", PROFILE_FILE, KDF_FILE, TOKEN_FILE, STATE_FILE, "messages")
+
+/** The serial number of the token whose identity `dir` holds; null for an identity file. */
+fun tokenSerial(dir: File): String? = File(dir, TOKEN_FILE).takeIf { it.isFile }?.readText()?.trim()
 
 fun isNewIdentityFolder(dir: File) = IDENTITY_FILES.none { File(dir, it).exists() }
 
@@ -155,7 +164,35 @@ fun unpackIdentity(dir: File, file: File, wrappingKey: ByteArray): Unit = ZipFil
     require(profileTagMatches(wrappingKey, profileBytes, entry(PROFILE_TAG_FILE))) {
         "wrong passphrase, or the identity file was changed"
     }
-    val profile: Profile = json.decodeFromString(profileBytes.decodeToString())
+    checkedProfile(profileBytes)
+    newFolder(dir)
+    File(dir, KEYS_FILE).apply { writeBytes(ByteArray(0)); ownerOnly(this); writeBytes(keys) }
+    File(dir, PROFILE_FILE).writeBytes(profileBytes)
+    File(dir, KDF_FILE).writeBytes(entry(KDF_FILE))
+}
+
+/**
+ * Unpacks a token's handover file (`profile.json` alone) into the new folder `dir`, with `serial`,
+ * the token's serial number, beside it. The profile is checked as [unpackIdentity] checks it, but
+ * has no tag: the caller then requires the token to hold exactly its two certificates.
+ */
+fun unpackHandover(dir: File, file: File, serial: String): Unit = ZipFile(file).use { zip ->
+    require(dir.isAbsolute) { "choose the folder with Choose…" }
+    require(isNewIdentityFolder(dir)) { "${dir.absolutePath} already holds an identity" }
+    require(zip.getEntry(KEYS_FILE) == null) { "${file.name} holds keys: import it as an identity file" }
+    val profileBytes = zip.entry(file, PROFILE_FILE)
+    checkedProfile(profileBytes)
+    newFolder(dir)
+    File(dir, PROFILE_FILE).writeBytes(profileBytes)
+    File(dir, TOKEN_FILE).writeText(serial)
+}
+
+/**
+ * The profile in `bytes`, refused unless both certificates are valid against its `CA_root`, its
+ * `userId` is theirs, and its server host is a plain host name or address.
+ */
+private fun checkedProfile(bytes: ByteArray): Profile {
+    val profile: Profile = json.decodeFromString(bytes.decodeToString())
     require(HOST.matches(profile.server.host) && profile.server.port in 1..65535) { "bad server address" }
     val ca = profile.caRoot.hexToByteArray()
     validateUserCertificate(profile.certSig.hexToByteArray(), Kind.USER_SIG, ca, nowSeconds())
@@ -164,9 +201,11 @@ fun unpackIdentity(dir: File, file: File, wrappingKey: ByteArray): Unit = ZipFil
         certificateInfo(c.hexToByteArray()).userId?.let { userIdText(it) }
     }
     require(owners.all { it == profile.userId }) { "the profile's UserID is not its certificates'" }
+    return profile
+}
+
+/** Creates `dir`, owner-only. */
+private fun newFolder(dir: File) {
     dir.mkdirs()
     Files.setPosixFilePermissions(dir.toPath(), PosixFilePermissions.fromString("rwx------"))
-    File(dir, KEYS_FILE).apply { writeBytes(ByteArray(0)); ownerOnly(this); writeBytes(keys) }
-    File(dir, PROFILE_FILE).writeBytes(profileBytes)
-    File(dir, KDF_FILE).writeBytes(entry(KDF_FILE))
 }

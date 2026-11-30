@@ -11,6 +11,7 @@
 //! [`crate::keys::soft::SoftBackend`] implements it in software; the token implementation is
 //! roadmap step 5.
 
+use crate::cms::kdf::UKM_LEN;
 use crate::error::Result;
 use crate::keys::{KeyId, WrappedCEK, CEK};
 use uapkic::dstu4145::{CompressedPoint, Signature};
@@ -40,25 +41,26 @@ pub trait KeyBackend {
     fn sign(&mut self, id: &KeyId, digest: &[u8; 32]) -> Result<Signature>;
 
     /// The sender's key path of 5.7: one ephemeral key pair, then for every recipient the cofactor
-    /// DH, the KDF of 5.9 over `DER(SharedInfo)` and `Dstu7624Wrap` of `cek`. Returns the ephemeral
+    /// DH, the KDF of 5.9 over the `SharedInfo` of `ukm` and `Dstu7624Wrap` of `cek`. Returns the ephemeral
     /// public point for `originatorKey` and one wrapped CEK per recipient, in order. Every
     /// `recipients[i]` must already have passed [`crate::keys::point::validate`]. The ephemeral key
     /// and the KEKs are wiped before returning.
     fn wrap_cek(
         &mut self,
         recipients: &[CompressedPoint],
-        shared_info_der: &[u8],
+        ukm: &[u8; UKM_LEN],
         cek: &CEK,
     ) -> Result<(CompressedPoint, Vec<WrappedCEK>)>;
 
     /// The recipient's key path of 5.8: cofactor DH between the key under `id` and the sender's
-    /// ephemeral point, the KDF of 5.9, then unwrap with the CMAC check. `originator` must already
+    /// ephemeral point, the KDF of 5.9 over the `SharedInfo` of `ukm`, then unwrap with the CMAC
+    /// check. `originator` must already
     /// have passed [`crate::keys::point::validate`].
     fn unwrap_cek(
         &mut self,
         id: &KeyId,
         originator: &CompressedPoint,
-        shared_info_der: &[u8],
+        ukm: &[u8; UKM_LEN],
         wrapped: &[u8],
     ) -> Result<CEK>;
 

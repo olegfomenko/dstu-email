@@ -6,6 +6,7 @@ import java.nio.file.Files
 import ua.messenger.protocol.FfiException
 import ua.messenger.protocol.FileData
 import ua.messenger.protocol.KeyStore
+import ua.messenger.protocol.KeyUsage
 import ua.messenger.protocol.ReceivedMessage
 import ua.messenger.protocol.certificateInfo
 import ua.messenger.protocol.composeMessage
@@ -21,10 +22,32 @@ import ua.messenger.protocol.encodeLookup
 import ua.messenger.protocol.nowSeconds
 import ua.messenger.protocol.openAttachment
 import ua.messenger.protocol.openMessage
+import ua.messenger.protocol.tokens
 import ua.messenger.protocol.uploadBlobPath
 import ua.messenger.protocol.userIdFromText
 import ua.messenger.protocol.userIdText
 import ua.messenger.protocol.Contact as Pair
+
+/** The token's PKCS #11 library: beside libprotocol in a packaged app, else the vendored one. */
+val SISP11: String = System.getProperty("compose.application.resources.dir")?.let { File(it, "libsisp11.dylib").path }
+    ?: System.getProperty("sisp11.path") ?: "libsisp11.dylib"
+
+/**
+ * Held around every use of [SISP11] that loads the library: two at once (the token check polling
+ * while an identity opens) would finalize it under the other.
+ */
+val TOKEN_LOCK = Any()
+
+/** What a token call failed with, in the words the user needs; anything else as it came. */
+fun tokenMessage(e: Exception): String {
+    val text = e.message ?: e.toString()
+    return when {
+        "PIN is incorrect" in text -> "wrong PIN"
+        "is “locked”" in text -> "the token is locked; contact your CA, as re-enrolment gives you a new UserID"
+        "already been initialized" in text -> "the token is open in another window"
+        else -> text
+    }
+}
 
 /** What a sync did: messages stored, the ones that failed 5.8.1 with the reason, more waiting. */
 data class SyncResult(val received: Int, val failed: List<String>, val more: Boolean)
@@ -90,6 +113,58 @@ class UserService private constructor(val dir: File, private val store: KeyStore
             }
         }
 
+        /**
+         * Sets up the identity on the token plugged in from its handover `file`, in the new folder
+         * `dir`, and opens it with `pin`; nothing stays in `dir` if that fails.
+         */
+        fun setUpToken(dir: File, file: File, pin: String): UserService = synchronized(TOKEN_LOCK) {
+            val token = tokens(SISP11).singleOrNull() ?: error("plug in exactly one token")
+            unpackHandover(dir, file, token.serial)
+            try {
+                withToken(dir, pin, "the handover file does not match this token: its certificates are not the token's")
+            } catch (e: Exception) {
+                removeIdentityFiles(dir)
+                throw e
+            }
+        }
+
+        /** The token identity in `dir`, opened with the token's `pin`. */
+        fun openToken(dir: File, pin: String): UserService = synchronized(TOKEN_LOCK) {
+            require(dir.isAbsolute) { "choose the folder with Choose…" }
+            require(tokenSerial(dir) != null && File(dir, PROFILE_FILE).exists()) {
+                "${dir.absolutePath} holds no token identity"
+            }
+            withToken(dir, pin, "this token does not hold this identity")
+        }
+
+        /**
+         * The service over the token, which must hold exactly the two certificates of the profile
+         * in `dir`, so that neither another token nor another handover file can stand in for them.
+         */
+        private fun withToken(dir: File, pin: String, mismatch: String): UserService {
+            val store = try {
+                KeyStore.token(SISP11, pin)
+            } catch (e: FfiException) {
+                throw IllegalArgumentException(tokenMessage(e), e)
+            }
+            return try {
+                val profile = loadProfile(dir)
+                val held = runCatching {
+                    listOf(KeyUsage.SIGN, KeyUsage.DERIVE).map { store.certificate(it).der.toHexString() }
+                }.getOrNull()
+                require(held == listOf(profile.certSig, profile.certEnc)) { mismatch }
+                // 5.2.15: each certificate's key pair must be on the token too
+                val keys = listOf(profile.certSig, profile.certEnc).all {
+                    store.publicPoint(certificateInfo(it.hexToByteArray()).ski) != null
+                }
+                require(keys) { "the token holds the certificates but not their keys; contact your CA" }
+                UserService(dir, store)
+            } catch (e: Exception) {
+                store.close()
+                throw e
+            }
+        }
+
         /** The service over the store under `key`; the store is closed again if the rest fails. */
         private fun withKey(dir: File, key: ByteArray): UserService {
             val store = KeyStore.open(File(dir, KEYS_FILE).path, key)
@@ -104,6 +179,8 @@ class UserService private constructor(val dir: File, private val store: KeyStore
 
     val profile = loadProfile(dir)
     val state = loadState(dir)
+    /** The serial number of the token the keys are on; null for an identity file. */
+    val token = tokenSerial(dir)
     val displayName = certificateInfo(profile.certSig.hexToByteArray()).displayName ?: profile.userId
     private val certSig = profile.certSig.hexToByteArray()
     private val certEnc = profile.certEnc.hexToByteArray()
@@ -324,8 +401,12 @@ class UserService private constructor(val dir: File, private val store: KeyStore
 
     fun attachmentFile(message: StoredMessage, attachment: StoredAttachment) = File(File(messagesDir, message.id), attachment.file)
 
+    /** Whether the token is still plugged in; only for a token identity. */
+    fun tokenPresent(): Boolean = store.tokenPresent()
+
     override fun close() {
         http.close()
-        store.close()
+        // a token store finalizes the library, which must not overlap another window loading it
+        if (token != null) synchronized(TOKEN_LOCK) { store.close() } else store.close()
     }
 }

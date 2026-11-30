@@ -138,7 +138,7 @@ fn algorithm_identifiers_encode_as_the_spec_says() {
     );
     let pk = hex::encode(algs::public_key().unwrap().to_der().unwrap());
     assert!(
-        pk.ends_with("3010060e2a86240201010101030601010206"),
+        pk.ends_with("300f060d2a862402010101010301010206"),
         "EC_PARAMS of 5.12.4 inside DSTU4145Params: {pk}"
     );
     let iv = [7u8; 32];

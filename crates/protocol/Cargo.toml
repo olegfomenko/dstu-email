@@ -23,6 +23,7 @@ const-oid = { version = "0.10", features = ["db"] }
 thiserror = "2"
 base64ct = { version = "1", features = ["alloc"] }
 zeroize = { version = "1", features = ["derive"] }
+cryptoki = "0.12.1"
 
 [dev-dependencies]
 hex = "0.4"

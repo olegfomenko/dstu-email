@@ -2,6 +2,7 @@ package ua.messenger.ca
 
 import java.io.File
 import java.nio.file.Files
+import ua.messenger.protocol.CertPair
 import ua.messenger.protocol.KeyStore
 import ua.messenger.protocol.RevocationReason
 import ua.messenger.protocol.RevokedEntry
@@ -20,8 +21,22 @@ import ua.messenger.protocol.nowSeconds
 import ua.messenger.protocol.popAnswer
 import ua.messenger.protocol.popCheck
 import ua.messenger.protocol.popStart
+import ua.messenger.protocol.tokenInit
+import ua.messenger.protocol.tokens
+import ua.messenger.protocol.UserKeysInfo
+import ua.messenger.protocol.Validity
 import ua.messenger.protocol.userIdText
 import ua.messenger.protocol.validityForDays
+
+/** The token's PKCS #11 library: beside libprotocol in a packaged app, else the vendored one. */
+val SISP11: String = System.getProperty("compose.application.resources.dir")?.let { File(it, "libsisp11.dylib").path }
+    ?: System.getProperty("sisp11.path") ?: "libsisp11.dylib"
+
+/**
+ * Held around every use of [SISP11]: each call loads and finalizes the library, and two at once
+ * (the token check polling while an enrolment starts) would finalize it under the other.
+ */
+val TOKEN_LOCK = Any()
 
 /**
  * The CA role of 5.3 and 5.4 in local mode over the protocol bricks: `CA_root` and its key in the
@@ -139,23 +154,85 @@ class CaService private constructor(val dir: File, private val store: KeyStore, 
                 check(popCheck(pop.challenge, answer)) { "proof of possession failed" }
                 keys to pair
             }
-            val userId = userIdText(keys.userId)
-            Profile(userId, pair.certSig.toHexString(), pair.certEnc.toHexString(), rootDer.toHexString(), server, state.serverName)
-                .save(work)
-            writeIdentityFile(work, out, userKey, kdf)
-            val issued = IssuedUser(
-                userId = userId,
-                displayName = displayName,
-                serialSig = certificateInfo(pair.certSig).serial.toHexString(),
-                serialEnc = certificateInfo(pair.certEnc).serial.toHexString(),
-                notAfter = validity.notAfter.toLong(),
-            )
-            state.issued.add(issued)
-            state.save(dir)
-            return issued
+            return handOver(work, out, keys, pair, validity, displayName, server, userKey, kdf, token = null)
         } finally {
             work.deleteRecursively()
         }
+    }
+
+    /**
+     * 5.3.2 onto the one token plugged in: its PINs set, which wipes it, keys generated and request
+     * and key binding signed on it, the pair issued, the proof of possession run with it, both
+     * certificates stored on it; then the handover file (the profile, no keys) written to `out`.
+     * `step` hears each of these six steps as it starts.
+     */
+    fun enrollToken(
+        out: File,
+        soPin: String,
+        newSoPin: String,
+        pin: String,
+        displayName: String,
+        days: Int,
+        step: (Int) -> Unit,
+    ): IssuedUser = synchronized(TOKEN_LOCK) {
+        val server = state.server ?: error("connect to the server first")
+        require(!out.exists()) { "${out.absolutePath} exists; choose another name" }
+        val serial = tokens(SISP11).singleOrNull()?.serial ?: error("plug in exactly one token")
+        val validity = validityForDays(days.toUInt())
+        step(0)
+        tokenInit(SISP11, soPin, newSoPin, pin)
+        val (keys, pair) = KeyStore.token(SISP11, pin).use { token ->
+            step(1)
+            val keys = generateUserKeys(token)
+            step(2)
+            val csr = certificateRequest(token, keys, displayName)
+            val binding = encKeyBinding(token, keys, nowSeconds())
+            step(3)
+            val pair = issuePair(store, rootDer, keyId, csr, binding, validity)
+            step(4)
+            val pop = popStart(store, pair.certEnc)
+            check(popCheck(pop.challenge, popAnswer(token, keys, pop.envelope))) { "proof of possession failed" }
+            step(5)
+            token.storeCertificate(pair.certSig)
+            token.storeCertificate(pair.certEnc)
+            keys to pair
+        }
+        val work = Files.createTempDirectory("enrol").toFile()
+        try {
+            handOver(work, out, keys, pair, validity, displayName, server, null, null, serial)
+        } finally {
+            work.deleteRecursively()
+        }
+    }
+
+    /** The profile and identity file of a new pair, written from `work`, and its register entry. */
+    private fun handOver(
+        work: File,
+        out: File,
+        keys: UserKeysInfo,
+        pair: CertPair,
+        validity: Validity,
+        displayName: String,
+        server: Server,
+        wrappingKey: ByteArray?,
+        kdf: Kdf?,
+        token: String?,
+    ): IssuedUser {
+        val userId = userIdText(keys.userId)
+        Profile(userId, pair.certSig.toHexString(), pair.certEnc.toHexString(), rootDer.toHexString(), server, state.serverName)
+            .save(work)
+        writeIdentityFile(work, out, wrappingKey, kdf)
+        val issued = IssuedUser(
+            userId = userId,
+            displayName = displayName,
+            serialSig = certificateInfo(pair.certSig).serial.toHexString(),
+            serialEnc = certificateInfo(pair.certEnc).serial.toHexString(),
+            notAfter = validity.notAfter.toLong(),
+            token = token,
+        )
+        state.issued.add(issued)
+        state.save(dir)
+        return issued
     }
 
     /**

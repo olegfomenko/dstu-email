@@ -37,6 +37,8 @@ pub enum Error {
     /// A time value is outside what the encoding can represent.
     #[error("time out of range")]
     Time,
+    #[error("token: {0}")]
+    Token(#[from] cryptoki::error::Error),
 }
 
 /// Why a point was rejected, in the order the checks of 5.11 run.

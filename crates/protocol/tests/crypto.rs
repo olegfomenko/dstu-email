@@ -165,39 +165,39 @@ fn cek_wrapped_for_several_recipients_unwraps_at_each() {
     let (a_id, a_pub) = a.generate(KeyUsage::Derive).unwrap();
     let (b_id, b_pub) = b.generate(KeyUsage::Derive).unwrap();
     let (c_id, c_pub) = c.generate(KeyUsage::Derive).unwrap();
-    let si = b"shared-info-der";
+    let ukm = [7u8; 64];
     let cek: [u8; 32] = random::combined_array(&mut a).unwrap();
 
-    let (originator, wrapped) = a.wrap_cek(&[b_pub, c_pub, a_pub], si, &cek).unwrap();
+    let (originator, wrapped) = a.wrap_cek(&[b_pub, c_pub, a_pub], &ukm, &cek).unwrap();
     assert_eq!(wrapped.len(), 3);
     assert_ne!(originator, a_pub);
     assert_ne!(wrapped[0], wrapped[1]);
 
     assert_eq!(
-        b.unwrap_cek(&b_id, &originator, si, &wrapped[0]).unwrap(),
+        b.unwrap_cek(&b_id, &originator, &ukm, &wrapped[0]).unwrap(),
         cek
     );
     assert_eq!(
-        c.unwrap_cek(&c_id, &originator, si, &wrapped[1]).unwrap(),
+        c.unwrap_cek(&c_id, &originator, &ukm, &wrapped[1]).unwrap(),
         cek
     );
     assert_eq!(
-        a.unwrap_cek(&a_id, &originator, si, &wrapped[2]).unwrap(),
+        a.unwrap_cek(&a_id, &originator, &ukm, &wrapped[2]).unwrap(),
         cek
     );
 
-    // Wrong recipient, wrong SharedInfo, wrong key: the CMAC check fails.
-    assert!(b.unwrap_cek(&b_id, &originator, si, &wrapped[1]).is_err());
+    // Wrong recipient, wrong UKM, wrong key: the CMAC check fails.
+    assert!(b.unwrap_cek(&b_id, &originator, &ukm, &wrapped[1]).is_err());
     assert!(b
-        .unwrap_cek(&b_id, &originator, b"different", &wrapped[0])
+        .unwrap_cek(&b_id, &originator, &[8u8; 64], &wrapped[0])
         .is_err());
     assert!(matches!(
-        b.unwrap_cek(&c_id, &originator, si, &wrapped[0]),
+        b.unwrap_cek(&c_id, &originator, &ukm, &wrapped[0]),
         Err(Error::UnknownKey)
     ));
 
     // A fresh ephemeral key for every message.
-    let (originator2, _) = a.wrap_cek(&[b_pub], si, &cek).unwrap();
+    let (originator2, _) = a.wrap_cek(&[b_pub], &ukm, &cek).unwrap();
     assert_ne!(originator2, originator);
 }
 

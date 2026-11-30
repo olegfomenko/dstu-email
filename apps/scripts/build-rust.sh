@@ -1,7 +1,8 @@
 #!/bin/sh
 # Builds the Rust library of the apps (protocol with its UniFFI surface, as a dylib), regenerates
-# the Kotlin bindings into apps/bindings (not tracked), and copies the library into apps/resources,
-# where the packaged apps take it from. Run before the Gradle build; run from anywhere.
+# the Kotlin bindings into apps/bindings (not tracked), and copies the library and the token's
+# libsisp11.dylib into apps/resources, where the packaged apps take them from. Run before the Gradle
+# build; run from anywhere.
 set -eu
 root=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$root"
@@ -14,5 +15,5 @@ case "$(uname -m)" in
     *) echo "unsupported architecture $(uname -m)" >&2; exit 1 ;;
 esac
 mkdir -p "apps/resources/$res"
-cp target/release/libprotocol.dylib "apps/resources/$res/"
+cp target/release/libprotocol.dylib third_party/sisp11/lib/macos-universal/libsisp11.dylib "apps/resources/$res/"
 echo "bindings in apps/bindings, library in apps/resources/$res"
