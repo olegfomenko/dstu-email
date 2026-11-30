@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -23,8 +24,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -36,8 +36,16 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.toMutableStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -53,6 +61,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import ua.messenger.protocol.TokenInfo
 import ua.messenger.protocol.tokens
+import ua.messenger.protocol.userIdFromText
 
 private val ZONE: ZoneId = ZoneId.systemDefault()
 private val FULL: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").withZone(ZONE)
@@ -321,7 +330,9 @@ private enum class Section { INBOX, SENT, COMPOSE, CONTACTS }
 private fun Workspace(model: UserModel) {
     val service = model.service ?: return
     var section by remember { mutableStateOf(Section.INBOX) }
-    var addingContact by remember { mutableStateOf(false) }
+    // the add-contact sheet, open with the UserID it starts from ("" for none)
+    var addingContact by remember { mutableStateOf<String?>(null) }
+    var choosing by remember { mutableStateOf(false) }
     val clipboard = LocalClipboardManager.current
     LaunchedEffect(service) {
         while (true) {
@@ -380,13 +391,14 @@ private fun Workspace(model: UserModel) {
                     when (section) {
                         Section.INBOX -> Mailbox(model, "Inbox", inbox, me) { section = Section.COMPOSE }
                         Section.SENT -> Mailbox(model, "Sent", sent, me) { section = Section.COMPOSE }
-                        Section.COMPOSE -> Compose(model, addContact = { addingContact = true }) { section = Section.SENT }
-                        Section.CONTACTS -> Contacts(model, add = { addingContact = true }) { section = Section.COMPOSE }
+                        Section.COMPOSE -> Compose(model, choose = { choosing = true }) { section = Section.SENT }
+                        Section.CONTACTS -> Contacts(model, add = { addingContact = "" }) { section = Section.COMPOSE }
                     }
                 }
             }
         }
-        if (addingContact) AddContactSheet(model) { addingContact = false }
+        if (choosing) RecipientsSheet(model, addContact = { addingContact = it }) { choosing = false }
+        addingContact?.let { AddContactSheet(model, it) { addingContact = null } }
     }
 }
 
@@ -518,46 +530,34 @@ private fun service(model: UserModel) = model.service ?: error("no identity open
 
 /** A new message to contacts; the sender gets it in Sent. The draft outlives section switches. */
 @Composable
-private fun ColumnScope.Compose(model: UserModel, addContact: () -> Unit, onSent: () -> Unit) {
+private fun ColumnScope.Compose(model: UserModel, choose: () -> Unit, onSent: () -> Unit) {
     val draft = model.draft
     val to = draft.to
     val files = draft.files
-    var picking by remember { mutableStateOf(false) }
 
     Text("New message", style = MaterialTheme.typography.headlineSmall)
-    if (model.contacts.isEmpty() && to.isEmpty()) {
-        Panel(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("Messages go to contacts; add one first.")
-                Primary("Add a contact…", enabled = !model.busy, icon = Glyph.PLUS, onClick = addContact)
-            }
-        }
-        return
-    }
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Label("To")
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            to.forEach { id ->
-                Row(
-                    Modifier.background(C.accentTint, CircleShape).padding(start = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(model.nameOf(id), color = C.accent, style = MaterialTheme.typography.labelMedium)
-                    TextButton({ to.remove(id) }, Modifier.height(28.dp)) { GlyphIcon(Glyph.CLOSE, C.accent, 12.dp) }
-                }
-            }
-            val others = model.contacts.filter { it.userId !in to }
-            Box {
-                Quiet("Add recipient…", enabled = others.isNotEmpty(), icon = Glyph.PLUS) { picking = true }
-                DropdownMenu(picking, { picking = false }) {
-                    others.forEach { c ->
-                        DropdownMenuItem({ Text(c.displayName) }, {
-                            to.add(c.userId)
-                            picking = false
-                        })
+        Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            FlowRow(
+                Modifier.weight(1f).heightIn(min = 28.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (to.isEmpty()) Text("No recipients yet", Modifier.padding(top = 4.dp), color = C.disabled)
+                to.forEach { id ->
+                    Row(
+                        Modifier.background(C.accentTint, CircleShape).padding(start = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(model.nameOf(id), color = C.accent, style = MaterialTheme.typography.labelMedium)
+                        TextButton({ to.remove(id) }, Modifier.height(28.dp), enabled = !model.busy) {
+                            GlyphIcon(Glyph.CLOSE, C.accent, 12.dp)
+                        }
                     }
                 }
             }
+            Secondary("Choose recipients…", enabled = !model.busy, icon = Glyph.USERS, onClick = choose)
         }
     }
     Field("Subject", draft.subject) { draft.subject = it }
@@ -612,10 +612,104 @@ private fun ColumnScope.Contacts(model: UserModel, add: () -> Unit, compose: () 
     }
 }
 
+/** Recipients besides the sender at most: `OuterHeader.recipients` holds 64 (server API). */
+private const val MAX_RECIPIENTS = 63
+
+/**
+ * The contacts a message goes to: a searchable checklist, opened with the draft's recipients
+ * ticked; Cancel or Esc leaves the draft as it was, the primary button or Enter takes the ticks.
+ */
+@Composable
+private fun RecipientsSheet(model: UserModel, addContact: (String) -> Unit, close: () -> Unit) {
+    val to = model.draft.to
+    val picked = remember { to.toMutableStateList() }
+    var search by remember { mutableStateOf("") }
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { focus.requestFocus() }
+    val query = search.filter { !it.isWhitespace() }.lowercase()
+    val shown = model.contacts.sortedBy { it.displayName.lowercase() }.filter {
+        query.isEmpty() || query in it.displayName.lowercase().filter { c -> !c.isWhitespace() } || query in it.userId
+    }
+    val full = picked.size >= MAX_RECIPIENTS
+    val added = picked.count { it !in to }
+    fun done() {
+        // the draft keeps its order; new recipients follow it
+        to.retainAll(picked)
+        picked.filter { it !in to }.forEach { to.add(it) }
+        close()
+    }
+
+    Sheet("Choose recipients", onClose = close) {
+        Column(
+            Modifier.onPreviewKeyEvent { e ->
+                when {
+                    e.type != KeyEventType.KeyDown -> false
+                    e.key == Key.Escape -> true.also { close() }
+                    e.key == Key.Enter -> true.also { done() }
+                    else -> false
+                }
+            },
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Field(null, search, Modifier.focusRequester(focus), placeholder = "Search by name or UserID") { search = it }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("${picked.size} selected", Modifier.weight(1f), color = C.ink2, style = MaterialTheme.typography.bodySmall)
+                val allShown = shown.isNotEmpty() && shown.all { it.userId in picked }
+                Quiet(if (allShown) "Clear" else "Select all", enabled = shown.isNotEmpty() && (allShown || !full)) {
+                    if (allShown) {
+                        picked.removeAll(shown.map { it.userId }.toSet())
+                    } else {
+                        shown.filter { it.userId !in picked }.take(MAX_RECIPIENTS - picked.size).forEach { picked.add(it.userId) }
+                    }
+                }
+            }
+            if (full) Banner("Limit reached: a message can go to at most $MAX_RECIPIENTS recipients besides you.", Tone.ATTENTION)
+            when {
+                model.contacts.isEmpty() -> Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("No contacts yet", style = MaterialTheme.typography.titleMedium)
+                    Spacer(Modifier.height(8.dp))
+                    Secondary("Add a contact…", icon = Glyph.PLUS) { addContact("") }
+                }
+                shown.isEmpty() -> Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("No contact matches", style = MaterialTheme.typography.titleMedium)
+                    Text("“$search”", color = C.ink2, style = MONO)
+                    if (runCatching { userIdFromText(search) }.isSuccess) {
+                        Spacer(Modifier.height(8.dp))
+                        Secondary("Add a contact…", icon = Glyph.PLUS) { addContact(search) }
+                    }
+                }
+                else -> LazyColumn(Modifier.fillMaxWidth().heightIn(max = 340.dp)) {
+                    items(shown, key = { it.userId }) { c ->
+                        val on = c.userId in picked
+                        val can = on || !full
+                        fun toggle() { if (on) picked.remove(c.userId) else if (can) picked.add(c.userId) }
+                        Row(
+                            Modifier.fillMaxWidth().clickable(enabled = can) { toggle() }.padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Checkbox(on, { toggle() }, enabled = can)
+                            Avatar(c.displayName)
+                            Column(Modifier.weight(1f)) {
+                                Text(c.displayName, style = MaterialTheme.typography.labelLarge)
+                                Text(grouped(c.userId), color = C.ink2, style = MONO, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Primary(if (added > 0) "Add $added recipient${if (added == 1) "" else "s"}" else "Done") { done() }
+                Quiet("Cancel", onClick = close)
+            }
+        }
+    }
+}
+
 /** A new contact, by the UserID they share; the directory must list them. */
 @Composable
-private fun AddContactSheet(model: UserModel, close: () -> Unit) {
-    var userId by remember { mutableStateOf("") }
+private fun AddContactSheet(model: UserModel, initial: String, close: () -> Unit) {
+    var userId by remember { mutableStateOf(initial) }
     // only errors of this sheet; an older one stays on the screen behind
     val before = remember { model.message }
     Sheet("Add a contact", onClose = { if (!model.busy) close() }) {
