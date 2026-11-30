@@ -1,0 +1,46 @@
+# Builds the macOS apps (`make apps`: the CA app and the user app, Apple silicon) and keeps their
+# disk images as the run's artifacts: on every push to master and on version tags (v1.2.3) that
+# touch them, and on pull requests that do. The apps are not signed.
+name: Apps
+
+on:
+  push:
+    branches: [master]
+    tags: ["v*"]
+    paths: &paths
+      - "apps/**"
+      - "crates/protocol/**"
+      - "crates/uapkic/**"
+      - "third_party/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "Makefile"
+      - ".github/workflows/apps.yml"
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+      - uses: actions/setup-java@v6
+        with:
+          distribution: corretto
+          java-version: "25"
+          cache: gradle
+      - run: rustup update stable && rustup default stable
+      - run: make apps
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ua-messenger-macos-arm64
+          path: |
+            apps/ca/build/UA Messenger CA.dmg
+            apps/user/build/UA Messenger.dmg
+          if-no-files-found: error
