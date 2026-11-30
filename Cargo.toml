@@ -8,7 +8,7 @@ members = [
 
 [workspace.package]
 edition = "2021"
-license = "UNLICENSED"
+license = "MIT"
 publish = false
 
 [profile.release]
