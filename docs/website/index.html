@@ -1,0 +1,693 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>UA Messenger</title>
+<meta name="description" content="UA Messenger: encrypted, signed messages inside your organisation. How it works, for users and for CA operators.">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+html{scroll-behavior:smooth}
+body{margin:0;background:#FFFFFF}
+.uam{width:100%;background:#FFFFFF;color:#171A20;font-family:'IBM Plex Sans',system-ui,sans-serif;font-size:16px;line-height:26px;container:uam / inline-size;-webkit-font-smoothing:antialiased}
+.uam *{box-sizing:border-box}
+.uam p,.uam h1,.uam h2,.uam h3,.uam h4,.uam ul,.uam ol,.uam dl,.uam dd,.uam figure{margin:0}
+.uam ul,.uam ol{padding:0;list-style:none}
+.uam a{color:#1F4FD1;text-decoration:none}
+.uam a:hover{color:#1A43B3;text-decoration:underline}
+.uam a:focus-visible,.uam summary:focus-visible{outline:2px solid #1F4FD1;outline-offset:3px;border-radius:6px}
+.uam-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.uam-wrap{max-width:1200px;margin:0 auto;padding:0 40px}
+.uam-stack-48{display:flex;flex-direction:column;gap:48px}
+.uam-stack-24{display:flex;flex-direction:column;gap:24px}
+.uam-stack-20{display:flex;flex-direction:column;gap:20px}
+.uam-narrow>.uam-faq{max-width:820px}
+
+.uam-top{border-bottom:1px solid #E3E5EA;background:#FFFFFF}
+.uam-top-in{display:flex;align-items:center;gap:24px;height:64px}
+.uam-brand{display:inline-flex;align-items:center;gap:10px;font-weight:600;font-size:16px;color:#171A20}
+.uam a.uam-brand{color:#171A20}
+.uam a.uam-brand:hover{text-decoration:none}
+.uam-nav{margin-left:auto;display:flex;gap:28px;font-size:14px;font-weight:500}
+.uam-nav a{color:#4B5261}
+.uam-nav a:hover{color:#171A20}
+
+.uam h1{font-size:52px;line-height:60px;font-weight:600;letter-spacing:-0.015em}
+.uam h2{font-size:34px;line-height:42px;font-weight:600;letter-spacing:-0.01em}
+.uam h3{font-size:17px;line-height:24px;font-weight:600}
+.uam h4{font-size:16px;line-height:24px;font-weight:600}
+.uam .uam-h3-lg{font-size:22px;line-height:30px}
+.uam-eyebrow{font-size:12px;line-height:16px;font-weight:600;letter-spacing:0.08em;text-transform:uppercase;color:#1F4FD1}
+.uam-lead{font-size:20px;line-height:31px;color:#4B5261;max-width:660px}
+.uam-head{display:flex;flex-direction:column;gap:14px}
+.uam-meta{font-size:13px;line-height:18px;color:#4B5261}
+
+.uam-section{padding:104px 0}
+.uam-alt{background:#F4F5F7}
+.uam-hero-sec{padding:88px 0 104px;background:linear-gradient(180deg,#FFFFFF 0%,#F7F8FA 100%)}
+.uam-hero{display:grid;grid-template-columns:minmax(0,1fr) 560px;gap:64px;align-items:center}
+.uam-actions{display:flex;flex-wrap:wrap;gap:12px}
+.uam-btn{display:inline-flex;align-items:center;justify-content:center;height:46px;padding:0 22px;border-radius:8px;font-weight:500;font-size:15px}
+.uam a.uam-btn-primary{background:#1F4FD1;color:#FFFFFF;border:1px solid #1F4FD1}
+.uam a.uam-btn-primary:hover{background:#1A43B3;color:#FFFFFF;text-decoration:none}
+.uam a.uam-btn-secondary{background:#FFFFFF;color:#171A20;border:1px solid #C9CDD5}
+.uam a.uam-btn-secondary:hover{border-color:#8A909C;text-decoration:none}
+.uam-apps{display:flex;flex-wrap:wrap;gap:16px 32px;padding-top:12px;border-top:1px solid #E3E5EA}
+.uam-apps li{display:flex;align-items:center;gap:12px;font-size:14px;line-height:20px;color:#4B5261;padding-top:12px}
+.uam-apps b{color:#171A20;font-weight:600}
+
+.uam-shot{--s:0.54;flex:none;width:calc(1040px * var(--s));height:calc(720px * var(--s));position:relative;border-radius:calc(10px * var(--s) + 2px);box-shadow:0 28px 64px rgba(23,26,32,0.16),0 2px 6px rgba(23,26,32,0.08);overflow:hidden;background:#F4F5F7}
+.uam-shot>div{position:absolute;left:0;top:0;width:1040px;height:720px;transform:scale(var(--s));transform-origin:0 0;pointer-events:none}
+.uam-shot-split{--s:0.56}
+
+.uam-diagram{display:grid;grid-template-columns:minmax(0,1fr) 136px minmax(0,1fr) 136px minmax(0,1fr);align-items:stretch}
+.uam-node{background:#FFFFFF;border:1px solid #D7DAE0;border-radius:14px;padding:28px;display:flex;flex-direction:column;gap:10px}
+.uam-node>p:last-child{font-size:15px;line-height:24px;color:#171A20;padding-top:6px;border-top:1px solid #EEF0F3;margin-top:4px}
+.uam-node-server{border-color:#C9CDD5;box-shadow:0 0 0 4px #EEF0F3}
+.uam-link{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:0 8px;font-size:13px;line-height:18px;color:#4B5261;text-align:center}
+.uam-arrow-v{display:none}
+
+.uam-cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px}
+.uam-card{background:#FFFFFF;border:1px solid #D7DAE0;border-radius:14px;padding:28px;display:flex;flex-direction:column;gap:12px}
+.uam-card p{font-size:15px;line-height:24px;color:#4B5261}
+.uam-ico{flex:none;width:40px;height:40px;border-radius:10px;background:#E3E8F6;color:#1F4FD1;display:inline-flex;align-items:center;justify-content:center}
+.uam-ico-dark{background:#171A20;color:#E8B33A}
+.uam .uam-uid{font-family:'IBM Plex Mono',ui-monospace,monospace;font-size:12px;line-height:18px;color:#171A20;background:#F4F5F7;border:1px solid #E3E5EA;border-radius:8px;padding:8px 10px}
+
+.uam-stats{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));border:1px solid #D7DAE0;border-radius:14px;background:#FFFFFF;overflow:hidden}
+.uam-stats>div{padding:22px 24px;border-left:1px solid #EEF0F3;display:flex;flex-direction:column;gap:2px}
+.uam-stats>div:first-child{border-left:0}
+.uam-stats dt{font-size:30px;line-height:38px;font-weight:600;color:#1F4FD1}
+.uam-stats dd{font-size:14px;line-height:20px;color:#4B5261}
+
+.uam-split{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:64px;align-items:center}
+.uam-split-rev{grid-template-columns:auto minmax(0,1fr)}
+.uam-split-top{grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:start}
+.uam-steps{display:flex;flex-direction:column;gap:20px}
+.uam-steps li{display:flex;gap:16px;align-items:flex-start}
+.uam-steps p{font-size:15px;line-height:24px;color:#4B5261}
+.uam-num{flex:none;width:32px;height:32px;border-radius:50%;background:#1F4FD1;color:#FFFFFF;font-weight:600;font-size:14px;display:inline-flex;align-items:center;justify-content:center}
+
+.uam-points{display:flex;flex-direction:column;gap:28px}
+.uam-points li{display:flex;gap:16px;align-items:flex-start}
+.uam-points li>div{display:flex;flex-direction:column;gap:4px}
+.uam-points p{font-size:15px;line-height:24px;color:#4B5261}
+.uam-panel{background:#FFFFFF;border:1px solid #D7DAE0;border-radius:14px;padding:24px 28px;display:flex;flex-direction:column;gap:16px}
+.uam-cando{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.uam-cando ul{display:flex;flex-direction:column;gap:10px}
+.uam-cando li{display:flex;align-items:center;gap:10px;font-size:15px;line-height:22px}
+.uam-can svg{color:#1B7F4C;background:#E3F3EA;border-radius:50%;padding:4px;flex:none}
+.uam-cannot svg{color:#B42318;background:#FCE8E6;border-radius:50%;padding:4px;flex:none}
+.uam-algos{display:flex;flex-direction:column}
+.uam-algos>div{display:flex;align-items:baseline;gap:16px;padding:10px 0;border-top:1px solid #EEF0F3}
+.uam-algos>div:first-child{border-top:0;padding-top:0}
+.uam-algos dt{font-family:'IBM Plex Mono',ui-monospace,monospace;font-size:14px;font-weight:500;width:120px;flex:none}
+.uam-algos dd{font-size:15px;color:#4B5261}
+
+.uam-downloads{display:grid;grid-template-columns:1fr 1fr;gap:20px}
+.uam-dl{display:flex;align-items:center;gap:14px;padding:16px 20px;background:#FFFFFF;border:1px solid #D7DAE0;border-radius:14px;font-size:15px}
+.uam-dl .uam-ph{margin-left:auto}
+.uam-ph{display:inline-flex;align-items:center;height:30px;padding:0 10px;border:1.5px dashed #8A5A00;background:#FBF0D6;color:#8A5A00;border-radius:6px;font-family:'IBM Plex Mono',ui-monospace,monospace;font-size:13px;line-height:18px;white-space:nowrap}
+
+.uam-faq{display:flex;flex-direction:column;border-top:1px solid #D7DAE0}
+.uam-faq details{border-bottom:1px solid #D7DAE0}
+.uam-faq summary{display:flex;align-items:center;gap:16px;padding:20px 4px;font-size:17px;line-height:24px;font-weight:600;cursor:pointer;list-style:none}
+.uam-faq summary::-webkit-details-marker{display:none}
+.uam-faq summary::after{content:"";margin-left:auto;flex:none;width:9px;height:9px;border-right:2px solid #4B5261;border-bottom:2px solid #4B5261;transform:rotate(45deg) translateY(-3px)}
+.uam-faq details[open] summary::after{transform:rotate(-135deg) translateY(-3px)}
+.uam-faq details p{padding:0 4px 22px;color:#4B5261;max-width:680px}
+
+.uam-foot{border-top:1px solid #E3E5EA;background:#F4F5F7}
+.uam-foot-in{display:flex;align-items:center;flex-wrap:wrap;gap:16px;min-height:88px;padding-top:20px;padding-bottom:20px}
+.uam-foot-q{margin-left:auto;display:inline-flex;align-items:center;gap:10px;font-size:14px;color:#4B5261}
+
+
+@container uam (max-width: 1080px){
+.uam-hero,.uam-split,.uam-split-rev,.uam-split-top{grid-template-columns:minmax(0,1fr);gap:40px}
+.uam-split-rev>.uam-shot{order:2}
+.uam-shot{justify-self:center}
+.uam-diagram{grid-template-columns:minmax(0,1fr)}
+.uam-link{flex-direction:row;padding:12px 0;gap:14px;text-align:left}
+.uam-arrow-h{display:none}
+.uam-arrow-v{display:block}
+.uam-cards{grid-template-columns:repeat(2,minmax(0,1fr))}
+.uam-stats{grid-template-columns:repeat(3,minmax(0,1fr))}
+.uam-stats>div{border-top:1px solid #EEF0F3}
+.uam-stats>div:nth-child(-n+3){border-top:0}
+.uam-stats>div:nth-child(4){border-left:0}
+}
+@container uam (max-width: 640px){
+.uam{font-size:16px;line-height:25px}
+.uam-wrap{padding:0 16px}
+.uam-nav{display:none}
+.uam-top-in{height:56px}
+.uam-section{padding:64px 0}
+.uam-hero-sec{padding:40px 0 56px}
+.uam-stack-48{gap:32px}
+.uam h1{font-size:36px;line-height:42px}
+.uam h2{font-size:27px;line-height:34px}
+.uam-lead{font-size:17px;line-height:27px}
+.uam-hero,.uam-split,.uam-split-rev,.uam-split-top{grid-template-columns:minmax(0,1fr);gap:32px}
+.uam-split-rev>.uam-shot{order:2}
+.uam-actions{flex-direction:column}
+.uam-btn{width:100%}
+.uam-apps{flex-direction:column;gap:4px}
+.uam-shot,.uam-shot-split{--s:0.3442}
+.uam-diagram{grid-template-columns:minmax(0,1fr)}
+.uam-node{padding:22px}
+.uam-link{flex-direction:row;padding:12px 0;gap:14px;text-align:left}
+.uam-arrow-h{display:none}
+.uam-arrow-v{display:block}
+.uam-cards{grid-template-columns:minmax(0,1fr);gap:14px}
+.uam-card{padding:22px}
+.uam-stats{grid-template-columns:1fr 1fr}
+.uam-stats>div{border-left:0;border-top:1px solid #EEF0F3;padding:16px 18px}
+.uam-stats>div:nth-child(-n+2){border-top:0}
+.uam-stats>div:nth-child(even){border-left:1px solid #EEF0F3}
+.uam-stats>div:last-child{grid-column:1 / -1}
+.uam-stats dt{font-size:24px;line-height:32px}
+.uam-cando{grid-template-columns:minmax(0,1fr)}
+.uam-panel{padding:20px}
+.uam-algos dt{width:96px}
+.uam-downloads{grid-template-columns:minmax(0,1fr)}
+.uam-dl{flex-wrap:wrap}
+.uam-dl .uam-ph{margin-left:54px}
+.uam-faq summary{font-size:16px;padding:18px 2px}
+.uam-foot-q{margin-left:0}
+}
+
+@container uam (max-width: 380px){
+.uam-shot,.uam-shot-split{--s:0.27}
+.uam h1{font-size:32px;line-height:38px}
+}
+</style>
+</head>
+<body>
+<div class="uam">
+
+<header class="uam-top">
+<div class="uam-wrap uam-top-in">
+<a href="#top" class="uam-brand"><svg role="img" aria-label="UA Messenger" width="32" height="32" viewBox="100 100 824 824" style="flex: none"><rect x="100" y="100" width="824" height="824" rx="185" fill="#1F4FD1"/><path d="M100 512V285A185 185 0 0 1 285 100H739A185 185 0 0 1 924 285V512Z" fill="#FFFFFF" fill-opacity="0.08"/><rect x="252" y="330" width="520" height="364" rx="44" fill="#FFFFFF"/><path d="M286 372L512 548L738 372" fill="none" stroke="#1F4FD1" stroke-width="32" stroke-linecap="round" stroke-linejoin="round"/><circle cx="724" cy="664" r="112" fill="#E8B33A" stroke="#1F4FD1" stroke-width="28"/><path d="M672 664L708 700L778 628" fill="none" stroke="#171A20" stroke-width="30" stroke-linecap="round" stroke-linejoin="round"/></svg><span>UA Messenger</span></a>
+<nav aria-label="Page" class="uam-nav">
+<a href="#how">How it works</a>
+<a href="#users">For users</a>
+<a href="#operators">For CA operators</a>
+<a href="#security">Security</a>
+<a href="#faq">FAQ</a>
+</nav>
+</div>
+</header>
+
+<main id="top">
+
+<section class="uam-hero-sec" aria-labelledby="hero-title">
+<div class="uam-wrap uam-hero">
+<div class="uam-stack-24">
+<p class="uam-eyebrow">Secure messaging for your organisation</p>
+<h1 id="hero-title">UA Messenger</h1>
+<p class="uam-lead">Mail-style messaging that only the people your organisation has enrolled can use, built on Ukraine's national cryptography.</p>
+<div class="uam-actions">
+<a class="uam-btn uam-btn-primary" href="#users">For users</a>
+<a class="uam-btn uam-btn-secondary" href="#operators">For CA operators</a>
+</div>
+<ul class="uam-apps" aria-label="The two apps">
+<li><svg role="img" aria-label="UA Messenger app icon" width="56" height="56" viewBox="100 100 824 824" style="flex: none"><rect x="100" y="100" width="824" height="824" rx="185" fill="#1F4FD1"/><path d="M100 512V285A185 185 0 0 1 285 100H739A185 185 0 0 1 924 285V512Z" fill="#FFFFFF" fill-opacity="0.08"/><rect x="252" y="330" width="520" height="364" rx="44" fill="#FFFFFF"/><path d="M286 372L512 548L738 372" fill="none" stroke="#1F4FD1" stroke-width="32" stroke-linecap="round" stroke-linejoin="round"/><circle cx="724" cy="664" r="112" fill="#E8B33A" stroke="#1F4FD1" stroke-width="28"/><path d="M672 664L708 700L778 628" fill="none" stroke="#171A20" stroke-width="30" stroke-linecap="round" stroke-linejoin="round"/></svg><span><b>UA Messenger</b><br>For staff who send and receive</span></li>
+<li><svg role="img" aria-label="UA Messenger CA app icon" width="56" height="56" viewBox="100 100 824 824" style="flex: none"><rect x="100" y="100" width="824" height="824" rx="185" fill="#171A20"/><path d="M100 512V285A185 185 0 0 1 285 100H739A185 185 0 0 1 924 285V512Z" fill="#FFFFFF" fill-opacity="0.06"/><path d="M512 236L748 318V500C748 652 646 756 512 808C378 756 276 652 276 500V318Z" fill="#E8B33A"/><path d="M424 520L492 588L612 462" fill="none" stroke="#171A20" stroke-width="48" stroke-linecap="round" stroke-linejoin="round"/></svg><span><b>UA Messenger CA</b><br>For the operator who enrols people</span></li>
+</ul>
+</div>
+<figure class="uam-shot" role="img" aria-label="The UA Messenger inbox, with a message from Andriy Bondar open"><div inert aria-hidden="true"><div style="position: relative; width: 1040px; height: 720px; box-sizing: border-box; background: #F4F5F7; border: 1px solid #D7DAE0; border-radius: 10px; display: flex; flex-direction: column; overflow: hidden">
+<div style="display: flex; align-items: center; gap: 12px; height: 44px; padding: 0 16px; background: #FFFFFF; border-bottom: 1px solid #E3E5EA; flex: none">
+<span style="font-size: 13px; font-weight: 600">UA Messenger</span>
+<span style="font-size: 13px; color: #C9CDD5">/</span>
+<span style="font-size: 13px; color: #4B5261">Oksana Shevchenko</span>
+<span style="margin-left: auto; display: inline-flex; align-items: center; gap: 6px; height: 22px; padding: 0 8px; border-radius: 999px; font-size: 12px; font-weight: 500; background: #E3F3EA; color: #1B7F4C"><span style="width: 6px; height: 6px; border-radius: 50%; background: #1B7F4C"></span>Mail checked 10:21 · every 30 s</span>
+<button tabindex="-1" type="button" style="display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border-radius: 6px; border: 1px solid #C9CDD5; background: #FFFFFF; color: #171A20; font-size: 13px; font-weight: 500"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M13 8a5 5 0 1 1-1.5-3.6"/><path d="M13 2.5v3h-3"/></svg>Check mail</button>
+<span style="display: inline-flex; align-items: center; height: 28px; padding: 0 10px; border-radius: 6px; border: 1px solid #C9CDD5; color: #171A20; font-size: 13px; font-weight: 500">Close</span>
+</div>
+<div style="flex: 1; display: flex; min-height: 0">
+<nav style="width: 220px; flex: none; background: #EEF0F3; border-right: 1px solid #E3E5EA; padding: 16px 12px; display: flex; flex-direction: column; gap: 2px; box-sizing: border-box">
+<div style="padding: 4px 12px 12px; display: flex; flex-direction: column; gap: 6px">
+<span style="font-size: 15px; font-weight: 600">Oksana Shevchenko</span>
+<span style="font-family: 'IBM Plex Mono', ui-monospace, monospace; font-size: 11px; line-height: 16px; color: #4B5261; word-break: break-all">m4q7 xk2v n3b5 c6d8 e9fg h2jk lmn4 p5q6 r7s8 t9u2 v3w4 x5y6 z7a2</span>
+<span style="display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 6px; border-radius: 4px; font-size: 11px; line-height: 16px; font-weight: 500; background: #FFFFFF; border: 1px solid #D7DAE0; color: #4B5261; align-self: flex-start; box-sizing: border-box"><svg aria-hidden="true" width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 2h5l3 3v9H4z"/><path d="M9 2v3h3"/></svg>In file</span>
+<button tabindex="-1" type="button" style="display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border-radius: 6px; border: 1px solid #C9CDD5; background: #FFFFFF; color: #171A20; font-size: 12px; font-weight: 500; align-self: flex-start"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5v-2a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2"/></svg>Copy my UserID</button>
+</div>
+<span style="display: flex; align-items: center; justify-content: center; gap: 6px; height: 36px; margin: 0 0 10px; border-radius: 8px; background: #1F4FD1; color: #FFFFFF; font-weight: 500"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M11 2.5l2.5 2.5L6 12.5H3.5V10z"/></svg>New message</span>
+<span style="display: flex; align-items: center; gap: 10px; height: 36px; padding: 0 12px; border-radius: 8px; background: #E3E8F6; color: #1F4FD1; font-weight: 500"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2 9h3.5l1 2h3l1-2H14"/><path d="M3.5 3.5h9L14 9v3.5a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V9z"/></svg>Inbox<span style="margin-left: auto; min-width: 20px; height: 20px; padding: 0 6px; border-radius: 10px; background: #1F4FD1; color: #FFFFFF; font-size: 12px; line-height: 20px; text-align: center; box-sizing: border-box">2</span></span>
+<span style="display: flex; align-items: center; gap: 10px; height: 36px; padding: 0 12px; border-radius: 8px; color: #171A20"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2 2 7l5 2 2 5z"/><path d="M7 9l7-7"/></svg>Sent</span>
+<span style="display: flex; align-items: center; gap: 10px; height: 36px; padding: 0 12px; border-radius: 8px; color: #171A20"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2 13v-1a4 4 0 0 1 4-4h2a4 4 0 0 1 4 4v1"/><circle cx="7" cy="4.5" r="2.5"/><path d="M12 8.5a2.5 2.5 0 0 0 0-5"/></svg>Contacts<span style="margin-left: auto; font-size: 12px; color: #4B5261">4</span></span>
+</nav>
+
+<section style="width: 300px; flex: none; background: #FFFFFF; border-right: 1px solid #E3E5EA; display: flex; flex-direction: column; min-height: 0">
+<div style="display: flex; align-items: center; gap: 8px; height: 48px; padding: 0 16px; border-bottom: 1px solid #EEF0F3; flex: none">
+<div style="margin: 0; font-size: 15px; line-height: 20px; font-weight: 600">Inbox</div>
+<span style="font-size: 12px; color: #4B5261">5 · 2 unread</span>
+<label style="position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0)">Search messages</label>
+<input tabindex="-1" type="search" placeholder="Search" style="margin-left: auto; width: 110px; height: 28px; box-sizing: border-box; padding: 0 10px; border: 1px solid #C9CDD5; border-radius: 6px; background: #FFFFFF; color: #171A20; font-size: 12px">
+</div>
+<span style="display: flex; gap: 10px; padding: 12px 16px; border-bottom: 1px solid #EEF0F3; background: #E3E8F6; color: #171A20">
+<span style="width: 8px; height: 8px; border-radius: 50%; background: #1F4FD1; flex: none; margin-top: 6px"></span>
+<span style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px">
+<span style="display: flex; align-items: baseline; gap: 8px"><span style="font-weight: 600; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">Andriy Bondar</span><span style="font-size: 12px; color: #4B5261; flex: none">10:14</span></span>
+<span style="font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">Protocol of the 21 Nov meeting</span>
+<span style="display: flex; align-items: center; gap: 6px; font-size: 12px; line-height: 16px; color: #4B5261"><svg aria-hidden="true" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M10.5 4.5 5.8 9.2a2 2 0 1 0 2.8 2.8l5-5a3.3 3.3 0 0 0-4.7-4.7l-5.4 5.4"/></svg>2 attachments · expires in 23 h</span>
+</span>
+</span>
+<span style="display: flex; gap: 10px; padding: 12px 16px; border-bottom: 1px solid #EEF0F3; color: #171A20">
+<span style="width: 8px; height: 8px; border-radius: 50%; background: #1F4FD1; flex: none; margin-top: 6px"></span>
+<span style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px">
+<span style="display: flex; align-items: baseline; gap: 8px"><span style="font-weight: 600; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">Tetiana Koval</span><span style="font-size: 12px; color: #4B5261; flex: none">09:52</span></span>
+<span style="font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">Re: access list for December</span>
+<span style="font-size: 12px; line-height: 16px; color: #4B5261">to you and Serhii Melnyk</span>
+</span>
+</span>
+<span style="display: flex; gap: 10px; padding: 12px 16px; border-bottom: 1px solid #EEF0F3; color: #171A20">
+<span style="width: 8px; height: 8px; flex: none"></span>
+<span style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px">
+<span style="display: flex; align-items: baseline; gap: 8px"><span style="font-weight: 500; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">Serhii Melnyk</span><span style="font-size: 12px; color: #4B5261; flex: none">Yesterday</span></span>
+<span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap">Scan of the signed order</span>
+<span style="display: flex; align-items: center; gap: 6px; font-size: 12px; line-height: 16px; color: #4B5261"><svg aria-hidden="true" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M10.5 4.5 5.8 9.2a2 2 0 1 0 2.8 2.8l5-5a3.3 3.3 0 0 0-4.7-4.7l-5.4 5.4"/></svg>1 attachment · 4.1 MB</span>
+</span>
+</span>
+<span style="display: flex; gap: 10px; padding: 12px 16px; border-bottom: 1px solid #EEF0F3; color: #171A20">
+<span style="width: 8px; height: 8px; flex: none"></span>
+<span style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px">
+<span style="display: flex; align-items: baseline; gap: 8px"><span style="font-weight: 500; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">Andriy Bondar</span><span style="font-size: 12px; color: #4B5261; flex: none">Yesterday</span></span>
+<span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #4B5261">(no subject)</span>
+<span style="font-size: 12px; line-height: 16px; color: #4B5261">Confirming, see you at 10.</span>
+</span>
+</span>
+<span style="display: flex; gap: 10px; padding: 12px 16px; border-bottom: 1px solid #EEF0F3; color: #171A20">
+<span style="width: 8px; height: 8px; flex: none"></span>
+<span style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px">
+<span style="display: flex; align-items: baseline; gap: 8px"><span style="font-weight: 500; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">Halyna Kravets</span><span style="font-size: 12px; color: #4B5261; flex: none">2026-11-20</span></span>
+<span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap">Keys for room 214</span>
+<span style="font-size: 12px; line-height: 16px; color: #4B5261">to you</span>
+</span>
+</span>
+</section>
+
+<article style="flex: 1; min-width: 0; display: flex; flex-direction: column; min-height: 0; background: #F4F5F7">
+<div style="padding: 20px 24px 16px; border-bottom: 1px solid #E3E5EA; background: #FFFFFF; display: flex; flex-direction: column; gap: 10px">
+<div style="margin: 0; font-size: 20px; line-height: 28px; font-weight: 600">Protocol of the 21 Nov meeting</div>
+<div style="display: flex; align-items: flex-start; gap: 12px">
+<span style="display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px; border-radius: 50%; background: #E3E8F6; color: #1F4FD1; font-weight: 600; font-size: 13px; flex: none">AB</span>
+<div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; font-size: 13px; line-height: 18px">
+<span><b>Andriy Bondar</b> <span style="font-family: 'IBM Plex Mono', ui-monospace, monospace; font-size: 11px; color: #4B5261">b7nq 4k2m x9ta p3rs … a3cd</span></span>
+<span style="color: #4B5261">to you, Tetiana Koval</span>
+</div>
+<span style="font-size: 12px; color: #4B5261; flex: none">2026-11-22 10:14</span>
+</div></div>
+<div style="flex: 1; min-height: 0; padding: 20px 24px; display: flex; flex-direction: column; gap: 16px">
+<p style="margin: 0; white-space: pre-line">Colleagues,
+
+the protocol and the attendance list are attached. Corrections by Monday, please; after that it goes to the archive as is.
+
+Andriy</p>
+<div style="display: flex; flex-direction: column; gap: 8px">
+<span style="font-size: 11px; line-height: 16px; font-weight: 600; letter-spacing: 0.08em; color: #4B5261">2 ATTACHMENTS</span>
+<div style="display: flex; align-items: center; gap: 12px; padding: 10px 12px; background: #FFFFFF; border: 1px solid #D7DAE0; border-radius: 10px">
+<span style="display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border-radius: 8px; background: #EEF0F3; color: #4B5261; flex: none"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 2h5l3 3v9H4z"/><path d="M9 2v3h3"/></svg></span>
+<span style="flex: 1; min-width: 0; display: flex; flex-direction: column"><span style="font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">protocol-2026-11-21.pdf</span><span style="font-size: 12px; line-height: 16px; color: #4B5261">PDF · 212 KB</span></span>
+<button tabindex="-1" type="button" style="height: 32px; padding: 0 12px; border-radius: 8px; background: #FFFFFF; color: #171A20; border: 1px solid #C9CDD5; font-weight: 500; font-size: 13px">Save…</button>
+</div>
+<div style="display: flex; align-items: center; gap: 12px; padding: 10px 12px; background: #FFFFFF; border: 1px solid #D7DAE0; border-radius: 10px">
+<span style="display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border-radius: 8px; background: #EEF0F3; color: #4B5261; flex: none"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="3" width="11" height="10" rx="1.5"/><path d="M2.5 6.5h11M6 3v10"/></svg></span>
+<span style="flex: 1; min-width: 0; display: flex; flex-direction: column"><span style="font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">attendance.xlsx</span><span style="font-size: 12px; line-height: 16px; color: #4B5261">Spreadsheet · 38 KB</span></span>
+<button tabindex="-1" type="button" style="height: 32px; padding: 0 12px; border-radius: 8px; background: #FFFFFF; color: #171A20; border: 1px solid #C9CDD5; font-weight: 500; font-size: 13px">Save…</button>
+</div>
+</div>
+<div style="margin-top: auto; display: flex; gap: 8px">
+<span style="display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 36px; padding: 0 14px; border-radius: 8px; background: #FFFFFF; color: #171A20; border: 1px solid #C9CDD5; font-weight: 500"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 4 2.5 8l4 4"/><path d="M2.5 8h7a4 4 0 0 1 4 4v.5"/></svg>Reply</span>
+<span style="display: inline-flex; align-items: center; justify-content: center; height: 36px; padding: 0 14px; border-radius: 8px; background: #FFFFFF; color: #171A20; border: 1px solid #C9CDD5; font-weight: 500">Reply all</span></div>
+</div>
+</article>
+</div>
+
+<div style="position: absolute; right: 20px; bottom: 20px; display: flex; align-items: center; gap: 10px; padding: 10px 12px; background: #171A20; color: #FFFFFF; border-radius: 10px; font-size: 13px; line-height: 18px; box-shadow: 0 8px 24px rgba(23, 26, 32, 0.2)">
+<svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2 9h3.5l1 2h3l1-2H14"/><path d="M3.5 3.5h9L14 9v3.5a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V9z"/></svg>
+<span>2 new messages</span>
+</div>
+</div></div></figure>
+</div>
+</section>
+
+<section id="how" class="uam-section uam-alt" aria-labelledby="how-title">
+<div class="uam-wrap uam-stack-48">
+<div class="uam-head">
+<p class="uam-eyebrow">How it works</p>
+<h2 id="how-title">Three parts, one organisation</h2>
+<p class="uam-lead">Your organisation runs its own certification authority (CA). Only people the CA has enrolled can send and receive.</p>
+</div>
+<figure class="uam-diagram-fig">
+<div class="uam-diagram">
+<div class="uam-node">
+<svg aria-hidden="true" width="56" height="56" viewBox="100 100 824 824" style="flex: none"><rect x="100" y="100" width="824" height="824" rx="185" fill="#171A20"/><path d="M100 512V285A185 185 0 0 1 285 100H739A185 185 0 0 1 924 285V512Z" fill="#FFFFFF" fill-opacity="0.06"/><path d="M512 236L748 318V500C748 652 646 756 512 808C378 756 276 652 276 500V318Z" fill="#E8B33A"/><path d="M424 520L492 588L612 462" fill="none" stroke="#171A20" stroke-width="48" stroke-linecap="round" stroke-linejoin="round"/></svg>
+<h3>CA app</h3>
+<p class="uam-meta">macOS · used by the CA operator</p>
+<p>Holds the CA key and the list of people issued. It never handles messages.</p>
+</div>
+<div class="uam-link">
+<svg class="uam-arrow-h" aria-hidden="true" width="104" height="16" viewBox="0 0 104 16" fill="none" stroke="#4B5261" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2 8h98M93 2l7 6-7 6"/></svg>
+<svg class="uam-arrow-v" aria-hidden="true" width="16" height="48" viewBox="0 0 16 48" fill="none" stroke="#4B5261" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2v42M2 37l6 7 6-7"/></svg>
+<span>Certificates and revocations</span>
+</div>
+<div class="uam-node uam-node-server">
+<svg aria-hidden="true" width="56" height="56" viewBox="0 0 56 56" fill="none"><rect x="1" y="1" width="54" height="54" rx="12" fill="#EEF0F3" stroke="#C9CDD5" stroke-width="1.5"/><g stroke="#4B5261" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="13" y="14" width="30" height="11" rx="2.5"/><rect x="13" y="30" width="30" height="11" rx="2.5"/><path d="M18 19.5h.01M18 35.5h.01"/></g><circle cx="42" cy="42" r="9" fill="#FFFFFF" stroke="#4B5261" stroke-width="2"/><g stroke="#4B5261" stroke-width="1.8" stroke-linecap="round"><rect x="38.5" y="41" width="7" height="5" rx="1"/><path d="M40 41v-1.5a2 2 0 0 1 4 0V41"/></g></svg>
+<h3>Server</h3>
+<p class="uam-meta">Docker · run by your organisation</p>
+<p>Holds encrypted messages for up to 24 hours. It has no keys and cannot read or forge them.</p>
+</div>
+<div class="uam-link">
+<svg class="uam-arrow-h" aria-hidden="true" width="104" height="16" viewBox="0 0 104 16" fill="none" stroke="#4B5261" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M11 2 4 8l7 6M4 8h96M93 2l7 6-7 6"/></svg>
+<svg class="uam-arrow-v" aria-hidden="true" width="16" height="48" viewBox="0 0 16 48" fill="none" stroke="#4B5261" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2 11l6-7 6 7M8 4v40M2 37l6 7 6-7"/></svg>
+<span>Encrypted messages, both ways</span>
+</div>
+<div class="uam-node">
+<svg aria-hidden="true" width="56" height="56" viewBox="100 100 824 824" style="flex: none"><rect x="100" y="100" width="824" height="824" rx="185" fill="#1F4FD1"/><path d="M100 512V285A185 185 0 0 1 285 100H739A185 185 0 0 1 924 285V512Z" fill="#FFFFFF" fill-opacity="0.08"/><rect x="252" y="330" width="520" height="364" rx="44" fill="#FFFFFF"/><path d="M286 372L512 548L738 372" fill="none" stroke="#1F4FD1" stroke-width="32" stroke-linecap="round" stroke-linejoin="round"/><circle cx="724" cy="664" r="112" fill="#E8B33A" stroke="#1F4FD1" stroke-width="28"/><path d="M672 664L708 700L778 628" fill="none" stroke="#171A20" stroke-width="30" stroke-linecap="round" stroke-linejoin="round"/></svg>
+<h3>User apps</h3>
+<p class="uam-meta">macOS · Android later</p>
+<p>Hold each person's identity, in a file or on a token. Only they can open messages sent to that person.</p>
+</div>
+</div>
+<figcaption class="uam-sr">The CA app sends certificates and revocations to the server. User apps send encrypted messages to the server and fetch them from it.</figcaption>
+</figure>
+</div>
+</section>
+
+<section id="users" class="uam-section" aria-labelledby="users-title">
+<div class="uam-wrap uam-stack-48">
+<div class="uam-head">
+<p class="uam-eyebrow">For users</p>
+<h2 id="users-title">Messages only the right people can read</h2>
+<p class="uam-lead">Write, reply and attach files as you would with mail. Every message is encrypted for its recipients and signed by you.</p>
+</div>
+<ul class="uam-cards">
+<li class="uam-card"><span class="uam-ico"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="7" width="10" height="7" rx="1.5"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg></span><h3>Encrypted end to end</h3><p>Only the recipients' apps can open a message. Attachments are encrypted the same way.</p></li>
+<li class="uam-card"><span class="uam-ico"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 1.5 13 3.5v4c0 3-2.2 5.2-5 6.5-2.8-1.3-5-3.5-5-6.5v-4z"/><path d="M5.6 8l1.7 1.7L10.5 6.5"/></svg></span><h3>Signed and checked</h3><p>Every message carries its sender's signature. Your app checks it and the sender's certificate before it shows the message.</p></li>
+<li class="uam-card"><span class="uam-ico"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2 13v-1a4 4 0 0 1 4-4h2a4 4 0 0 1 4 4v1"/><circle cx="7" cy="4.5" r="2.5"/><path d="M12 8.5a2.5 2.5 0 0 0 0-5"/></svg></span><h3>Contacts by UserID</h3><p>Each person has a UserID, a 52-character code. Copy yours from the app and share it.</p><p class="uam-uid">m4q7 xk2v n3b5 c6d8 e9fg h2jk lmn4 p5q6 r7s8 t9u2 v3w4 x5y6 z7a2</p></li>
+<li class="uam-card"><span class="uam-ico"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2 9h3.5l1 2h3l1-2H14"/><path d="M3.5 3.5h9L14 9v3.5a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V9z"/></svg></span><h3>Mail as you know it</h3><p>An inbox, sent messages and attachments. New mail is checked automatically every 30 seconds.</p></li>
+<li class="uam-card"><span class="uam-ico"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6"/><path d="M8 4.5V8l2.5 1.5"/></svg></span><h3>Gone after 24 hours</h3><p>Messages are deleted after 24 hours, from the server and from the app.</p></li>
+<li class="uam-card"><span class="uam-ico"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="12" height="7" rx="1.5"/><path d="M5 5V3.5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1V5"/></svg></span><h3>A file or a token</h3><p>Your identity is a file opened with a passphrase, or a DIAMOND 2000 token opened with a PIN. On a token, the keys never leave it. Pull it out and the session closes.</p></li>
+</ul>
+<dl class="uam-stats">
+<div><dt>63</dt><dd>recipients per message</dd></div>
+<div><dt>32</dt><dd>attachments per message</dd></div>
+<div><dt>64 MB</dt><dd>per attachment</dd></div>
+<div><dt>24 h</dt><dd>until a message is deleted</dd></div>
+<div><dt>30 s</dt><dd>between mail checks</dd></div>
+</dl>
+<div class="uam-split">
+<div class="uam-stack-24">
+<h3 class="uam-h3-lg">Getting started</h3>
+<ol class="uam-steps">
+<li><span class="uam-num">1</span><div><h4>Get your identity from your CA</h4><p>An identity file, or a DIAMOND 2000 token with a small handover file.</p></div></li>
+<li><span class="uam-num">2</span><div><h4>Import it in the app</h4><p>Open UA Messenger, choose Import a new identity, and enter your passphrase or token PIN.</p></div></li>
+<li><span class="uam-num">3</span><div><h4>Add contacts by UserID</h4><p>Ask colleagues for their UserID and share yours. Then write your first message.</p></div></li>
+</ol>
+</div>
+<figure class="uam-shot uam-shot-split" role="img" aria-label="A new message in UA Messenger, addressed to three contacts"><div inert aria-hidden="true"><div style="width: 1040px; height: 720px; box-sizing: border-box; background: #F4F5F7; border: 1px solid #D7DAE0; border-radius: 10px; display: flex; flex-direction: column; overflow: hidden">
+<div style="display: flex; align-items: center; gap: 12px; height: 44px; padding: 0 16px; background: #FFFFFF; border-bottom: 1px solid #E3E5EA; flex: none">
+<span style="font-size: 13px; font-weight: 600">UA Messenger</span>
+<span style="font-size: 13px; color: #C9CDD5">/</span>
+<span style="font-size: 13px; color: #4B5261">Oksana Shevchenko</span>
+<span style="margin-left: auto; display: inline-flex; align-items: center; gap: 6px; height: 22px; padding: 0 8px; border-radius: 999px; font-size: 12px; font-weight: 500; background: #E3F3EA; color: #1B7F4C"><span style="width: 6px; height: 6px; border-radius: 50%; background: #1B7F4C"></span>Mail checked 10:21 · every 30 s</span>
+<button tabindex="-1" type="button" style="display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border-radius: 6px; border: 1px solid #C9CDD5; background: #FFFFFF; color: #171A20; font-size: 13px; font-weight: 500">Check mail</button>
+<span style="display: inline-flex; align-items: center; height: 28px; padding: 0 10px; border-radius: 6px; border: 1px solid #C9CDD5; color: #171A20; font-size: 13px; font-weight: 500">Close</span>
+</div>
+<div style="flex: 1; display: flex; min-height: 0">
+<nav style="width: 220px; flex: none; background: #EEF0F3; border-right: 1px solid #E3E5EA; padding: 16px 12px; display: flex; flex-direction: column; gap: 2px; box-sizing: border-box">
+<div style="padding: 4px 12px 12px; display: flex; flex-direction: column; gap: 6px">
+<span style="font-size: 15px; font-weight: 600">Oksana Shevchenko</span>
+<span style="font-family: 'IBM Plex Mono', ui-monospace, monospace; font-size: 11px; line-height: 16px; color: #4B5261; word-break: break-all">m4q7 xk2v n3b5 c6d8 e9fg h2jk lmn4 p5q6 r7s8 t9u2 v3w4 x5y6 z7a2</span>
+<span style="display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 6px; border-radius: 4px; font-size: 11px; line-height: 16px; font-weight: 500; background: #FFFFFF; border: 1px solid #D7DAE0; color: #4B5261; align-self: flex-start; box-sizing: border-box"><svg aria-hidden="true" width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 2h5l3 3v9H4z"/><path d="M9 2v3h3"/></svg>In file</span>
+</div>
+<span style="display: flex; align-items: center; justify-content: center; gap: 6px; height: 36px; margin: 0 0 10px; border-radius: 8px; background: #E3E8F6; color: #1F4FD1; font-weight: 500; border: 1px solid #1F4FD1">Draft in progress</span>
+<span style="display: flex; align-items: center; gap: 10px; height: 36px; padding: 0 12px; border-radius: 8px; color: #171A20"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2 9h3.5l1 2h3l1-2H14"/><path d="M3.5 3.5h9L14 9v3.5a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V9z"/></svg>Inbox<span style="margin-left: auto; min-width: 20px; height: 20px; padding: 0 6px; border-radius: 10px; background: #1F4FD1; color: #FFFFFF; font-size: 12px; line-height: 20px; text-align: center; box-sizing: border-box">2</span></span>
+<span style="display: flex; align-items: center; gap: 10px; height: 36px; padding: 0 12px; border-radius: 8px; color: #171A20"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2 2 7l5 2 2 5z"/><path d="M7 9l7-7"/></svg>Sent</span>
+<span style="display: flex; align-items: center; gap: 10px; height: 36px; padding: 0 12px; border-radius: 8px; color: #171A20"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2 13v-1a4 4 0 0 1 4-4h2a4 4 0 0 1 4 4v1"/><circle cx="7" cy="4.5" r="2.5"/><path d="M12 8.5a2.5 2.5 0 0 0 0-5"/></svg>Contacts<span style="margin-left: auto; font-size: 12px; color: #4B5261">12</span></span></nav>
+
+<div style="flex: 1; min-width: 0; display: flex; flex-direction: column; min-height: 0; background: #FFFFFF">
+<div style="display: flex; align-items: center; gap: 12px; height: 56px; padding: 0 24px; border-bottom: 1px solid #E3E5EA; flex: none">
+<div style="margin: 0; font-size: 20px; line-height: 28px; font-weight: 600">New message</div></div>
+
+<div style="display: flex; align-items: flex-start; gap: 12px; padding: 12px 24px; border-bottom: 1px solid #EEF0F3">
+<span style="width: 64px; flex: none; padding-top: 6px; font-size: 12px; line-height: 16px; font-weight: 500; color: #4B5261">To</span>
+<div style="flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; min-height: 28px"><span style="display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 6px 0 10px; border-radius: 999px; background: #E3E8F6; color: #1F4FD1; font-size: 13px; font-weight: 500">Andriy Bondar<button tabindex="-1" type="button" style="width: 18px; height: 18px; border-radius: 50%; border: 0; background: transparent; color: #1F4FD1; display: inline-flex; align-items: center; justify-content: center"><svg aria-hidden="true" width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg></button></span><span style="display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 6px 0 10px; border-radius: 999px; background: #E3E8F6; color: #1F4FD1; font-size: 13px; font-weight: 500">Halyna Moroz<button tabindex="-1" type="button" style="width: 18px; height: 18px; border-radius: 50%; border: 0; background: transparent; color: #1F4FD1; display: inline-flex; align-items: center; justify-content: center"><svg aria-hidden="true" width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg></button></span><span style="display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 6px 0 10px; border-radius: 999px; background: #E3E8F6; color: #1F4FD1; font-size: 13px; font-weight: 500">Iryna Rudenko<button tabindex="-1" type="button" style="width: 18px; height: 18px; border-radius: 50%; border: 0; background: transparent; color: #1F4FD1; display: inline-flex; align-items: center; justify-content: center"><svg aria-hidden="true" width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg></button></span></div>
+<span style="display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border-radius: 6px; font-size: 13px; font-weight: 500; flex: none; border: 1px solid #C9CDD5; background: #FFFFFF; color: #171A20"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2 13v-1a4 4 0 0 1 4-4h2a4 4 0 0 1 4 4v1"/><circle cx="7" cy="4.5" r="2.5"/><path d="M12 8.5a2.5 2.5 0 0 0 0-5"/></svg>Choose recipients…</span>
+</div>
+
+<div style="display: flex; align-items: center; gap: 12px; padding: 8px 24px; border-bottom: 1px solid #EEF0F3">
+<label style="width: 64px; flex: none; font-size: 12px; line-height: 16px; font-weight: 500; color: #4B5261">Subject</label>
+<input tabindex="-1" type="text" value="Re: Protocol of the 21 Nov meeting" style="flex: 1; height: 32px; border: 0; padding: 0 4px; background: transparent; color: #171A20; outline: none; font-weight: 500">
+</div>
+
+<label style="position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0)">Message</label>
+<textarea tabindex="-1" style="flex: 1; min-height: 0; margin: 0; padding: 16px 24px; border: 0; resize: none; background: #FFFFFF; color: #171A20; outline: none; line-height: 22px">Andriy, Halyna, Iryna,
+
+two corrections to item 3: the deadline is 5 December, and the responsible person is Serhii, not me. Updated list attached.
+
+Oksana</textarea>
+
+<div style="display: flex; flex-direction: column; gap: 8px; padding: 12px 24px; border-top: 1px solid #EEF0F3">
+<div style="display: flex; align-items: center; gap: 12px; padding: 8px 12px; background: #F4F5F7; border: 1px solid #E3E5EA; border-radius: 8px">
+<svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="#4B5261" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" style="flex: none"><path d="M10.5 4.5 5.8 9.2a2 2 0 1 0 2.8 2.8l5-5a3.3 3.3 0 0 0-4.7-4.7l-5.4 5.4"/></svg>
+<span style="flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500">attendance-corrected.xlsx</span>
+<span style="font-size: 12px; color: #4B5261">41 KB</span>
+<button tabindex="-1" type="button" style="width: 24px; height: 24px; border-radius: 6px; border: 0; background: transparent; color: #4B5261; display: inline-flex; align-items: center; justify-content: center"><svg aria-hidden="true" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
+</div>
+<div style="display: flex; align-items: center; gap: 8px">
+<button tabindex="-1" type="button" style="display: inline-flex; align-items: center; gap: 6px; height: 36px; padding: 0 14px; border-radius: 8px; background: #FFFFFF; color: #171A20; border: 1px solid #C9CDD5; font-weight: 500"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M10.5 4.5 5.8 9.2a2 2 0 1 0 2.8 2.8l5-5a3.3 3.3 0 0 0-4.7-4.7l-5.4 5.4"/></svg>Attach…</button><span style="margin-left: auto; display: inline-flex; align-items: center; justify-content: center; height: 36px; padding: 0 12px; border-radius: 8px; color: #B42318; font-weight: 500">Discard</span>
+<span style="display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 36px; padding: 0 16px; border-radius: 8px; background: #1F4FD1; color: #FFFFFF; border: 1px solid #1F4FD1; font-weight: 500"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2 2 7l5 2 2 5z"/><path d="M7 9l7-7"/></svg>Send</span>
+</div></div>
+</div>
+</div>
+</div></div></figure>
+</div>
+</div>
+</section>
+
+<section id="operators" class="uam-section uam-alt" aria-labelledby="ops-title">
+<div class="uam-wrap uam-stack-48">
+<div class="uam-head">
+<p class="uam-eyebrow">For CA operators</p>
+<h2 id="ops-title">You decide who can take part</h2>
+<p class="uam-lead">The CA app issues each person's identity and takes it away when needed. It runs on one Mac, kept by the operator.</p>
+</div>
+<ul class="uam-cards">
+<li class="uam-card"><span class="uam-ico uam-ico-dark"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3v10M3 8h10"/></svg></span><h3>Create the CA</h3><p>Create your organisation's CA once, then export the files the server needs.</p></li>
+<li class="uam-card"><span class="uam-ico uam-ico-dark"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2.5" width="12" height="4.5" rx="1"/><rect x="2" y="9" width="12" height="4.5" rx="1"/><path d="M4.5 4.75h.01M4.5 11.25h.01"/></svg></span><h3>Connect the server</h3><p>Connect the CA app to your organisation's server. Everyone you enrol is published there.</p></li>
+<li class="uam-card"><span class="uam-ico uam-ico-dark"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 2h5l3 3v9H4z"/><path d="M9 2v3h3"/></svg></span><h3>Enrol into a file</h3><p>Issue a person's identity as a file, protected by a passphrase.</p></li>
+<li class="uam-card"><span class="uam-ico uam-ico-dark"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="12" height="7" rx="1.5"/><path d="M5 5V3.5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1V5"/></svg></span><h3>Enrol onto a token</h3><p>The app wipes a DIAMOND 2000 token, sets its PINs, makes the keys on the token and stores the certificates there. The person receives the token and a small handover file.</p></li>
+<li class="uam-card"><span class="uam-ico uam-ico-dark"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6"/><path d="M3.8 12.2 12.2 3.8"/></svg></span><h3>See and revoke</h3><p>See everyone issued. Revoke anyone in one step: the server stops delivering to and from them at once.</p></li>
+<li class="uam-card"><span class="uam-ico uam-ico-dark"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 10V2M4.5 5.5 8 2l3.5 3.5"/><path d="M2.5 10.5v2a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1v-2"/></svg></span><h3>Back up the CA</h3><p>Keep a backup of the CA folder somewhere safe.</p></li>
+</ul>
+<div class="uam-split uam-split-rev">
+<figure class="uam-shot uam-shot-split" role="img" aria-label="The Users list in the CA app, with status filters and a Revoke action on each row"><div inert aria-hidden="true"><div style="width: 1040px; height: 720px; box-sizing: border-box; background: #F4F5F7; border: 1px solid #D7DAE0; border-radius: 10px; display: flex; flex-direction: column; overflow: hidden">
+<div style="display: flex; align-items: center; gap: 12px; height: 44px; padding: 0 16px; background: #FFFFFF; border-bottom: 1px solid #E3E5EA; flex: none">
+<span style="font-size: 13px; font-weight: 600">UA Messenger CA</span>
+<span style="font-size: 13px; color: #C9CDD5">/</span>
+<span style="font-size: 13px; color: #4B5261">Kyiv Office CA</span>
+<span style="margin-left: auto; display: inline-flex; align-items: center; gap: 6px; height: 22px; padding: 0 8px; border-radius: 999px; font-size: 12px; font-weight: 500; background: #E3F3EA; color: #1B7F4C"><span style="width: 6px; height: 6px; border-radius: 50%; background: #1B7F4C"></span>Connected · <span style="font-family: 'IBM Plex Mono', ui-monospace, monospace">mail.office.example:8443</span></span>
+<span style="display: inline-flex; align-items: center; height: 28px; padding: 0 10px; border-radius: 6px; border: 1px solid #C9CDD5; color: #171A20; font-size: 13px; font-weight: 500">Close CA</span>
+</div>
+<div style="flex: 1; display: flex; min-height: 0">
+<nav style="width: 220px; flex: none; background: #EEF0F3; border-right: 1px solid #E3E5EA; padding: 16px 12px; display: flex; flex-direction: column; gap: 2px; box-sizing: border-box">
+<div style="padding: 4px 12px 14px; display: flex; flex-direction: column; gap: 2px">
+<span style="font-size: 15px; font-weight: 600">Kyiv Office CA</span>
+<span style="font-size: 12px; line-height: 16px; color: #4B5261">valid 2026-11-22 to 2036-11-19</span>
+</div>
+<span style="display: flex; align-items: center; gap: 10px; height: 36px; padding: 0 12px; border-radius: 8px; background: #E3E8F6; color: #1F4FD1; font-weight: 500"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2 13v-1a4 4 0 0 1 4-4h2a4 4 0 0 1 4 4v1"/><circle cx="7" cy="4.5" r="2.5"/><path d="M12 8.5a2.5 2.5 0 0 0 0-5"/></svg>Users<span style="margin-left: auto; font-size: 12px; color: #4B5261">14</span></span>
+<span style="display: flex; align-items: center; gap: 10px; height: 36px; padding: 0 12px; border-radius: 8px; color: #171A20"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2.5" width="12" height="4.5" rx="1"/><rect x="2" y="9" width="12" height="4.5" rx="1"/><path d="M4.5 4.75h.01M4.5 11.25h.01"/></svg>Server</span>
+<div style="margin-top: auto; display: flex; flex-direction: column; gap: 2px">
+<button tabindex="-1" type="button" style="display: flex; align-items: center; gap: 10px; height: 36px; padding: 0 12px; border-radius: 8px; color: #171A20; background: transparent; border: 0; text-align: left"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 10V2M4.5 5.5 8 2l3.5 3.5"/><path d="M2.5 10.5v2a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1v-2"/></svg>Back up CA…</button>
+</div>
+</nav>
+<main style="flex: 1; min-width: 0; padding: 24px 28px; display: flex; flex-direction: column; gap: 16px; box-sizing: border-box">
+<div style="display: flex; align-items: center; gap: 12px">
+<div style="margin: 0; font-size: 20px; line-height: 28px; font-weight: 600">Users</div>
+<span style="margin-left: auto; display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 36px; padding: 0 16px; border-radius: 8px; background: #1F4FD1; color: #FFFFFF; border: 1px solid #1F4FD1; font-weight: 500"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3v10M3 8h10"/></svg>Enroll a new user</span>
+<button tabindex="-1" type="button" style="display: inline-flex; align-items: center; justify-content: center; height: 36px; padding: 0 14px; border-radius: 8px; background: #FFFFFF; color: #171A20; border: 1px solid #C9CDD5; font-weight: 500">Upload an identity file…</button>
+</div>
+
+<div style="display: flex; align-items: flex-start; gap: 12px; padding: 12px 14px; background: #FFFFFF; border: 1px solid #E8CF8A; border-left: 4px solid #8A5A00; border-radius: 10px">
+<div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px">
+<span style="font-size: 15px; font-weight: 600">Enrolled Petro Ivanenko, but the upload failed</span>
+<span style="font-size: 12px; line-height: 16px; color: #4B5261; font-family: 'IBM Plex Mono', ui-monospace, monospace">/Users/operator/Desktop/petro-ivanenko.uaid</span>
+</div>
+<div style="display: flex; gap: 8px; flex: none">
+<button tabindex="-1" type="button" style="height: 32px; padding: 0 12px; border-radius: 8px; background: transparent; color: #1F4FD1; border: 1px solid transparent; font-weight: 500; font-size: 13px">Dismiss</button>
+</div>
+</div>
+
+<div style="display: flex; align-items: center; gap: 12px">
+<label style="position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0)">Search users</label>
+<input tabindex="-1" type="search" placeholder="Search by name or UserID" style="width: 280px; height: 32px; box-sizing: border-box; padding: 0 12px; border: 1px solid #C9CDD5; border-radius: 8px; background: #FFFFFF; color: #171A20; font-size: 13px">
+<div style="margin-left: auto; display: flex; gap: 6px">
+<button tabindex="-1" type="button" aria-pressed="true" style="height: 28px; padding: 0 12px; border-radius: 999px; border: 1px solid #1F4FD1; background: #E3E8F6; color: #1F4FD1; font-size: 12px; font-weight: 500">All 14</button>
+<button tabindex="-1" type="button" aria-pressed="false" style="height: 28px; padding: 0 12px; border-radius: 999px; border: 1px solid #C9CDD5; background: #FFFFFF; color: #171A20; font-size: 12px; font-weight: 500">Issued 12</button>
+<button tabindex="-1" type="button" aria-pressed="false" style="height: 28px; padding: 0 12px; border-radius: 999px; border: 1px solid #C9CDD5; background: #FFFFFF; color: #171A20; font-size: 12px; font-weight: 500">Not uploaded 1</button>
+<button tabindex="-1" type="button" aria-pressed="false" style="height: 28px; padding: 0 12px; border-radius: 999px; border: 1px solid #C9CDD5; background: #FFFFFF; color: #171A20; font-size: 12px; font-weight: 500">Revoked 1</button>
+</div>
+</div>
+
+<div style="flex: 1; min-height: 0; background: #FFFFFF; border: 1px solid #D7DAE0; border-radius: 10px; overflow: hidden; display: flex; flex-direction: column">
+<div style="display: grid; grid-template-columns: 180px minmax(0, 1fr) 100px 130px 72px; gap: 16px; align-items: center; height: 36px; padding: 0 16px; border-bottom: 1px solid #E3E5EA; font-size: 11px; line-height: 16px; font-weight: 600; letter-spacing: 0.08em; color: #4B5261">
+<span>NAME</span><span>USERID</span><span>VALID UNTIL</span><span>STATUS</span><span></span>
+</div>
+<div style="display: grid; grid-template-columns: 180px minmax(0, 1fr) 100px 130px 72px; gap: 16px; align-items: center; height: 48px; padding: 0 16px; border-bottom: 1px solid #EEF0F3">
+<span style="font-weight: 500">Andriy Bondar</span>
+<span style="display: flex; align-items: center; gap: 8px; min-width: 0"><span style="font-family: 'IBM Plex Mono', ui-monospace, monospace; font-size: 12px; color: #4B5261; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">b7nq 4k2m x9ta p3rs c6ud e2fg h5jk 7lmn w8pq z2rt y4vb a3cd</span><button tabindex="-1" type="button" style="flex: none; width: 24px; height: 24px; border-radius: 6px; border: 0; background: transparent; color: #4B5261; display: inline-flex; align-items: center; justify-content: center"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5v-2a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2"/></svg></button></span>
+<span style="font-size: 13px; color: #4B5261">2028-11-21</span>
+<span><span style="display: inline-flex; align-items: center; gap: 6px; height: 22px; padding: 0 8px; border-radius: 999px; font-size: 12px; font-weight: 500; background: #E3F3EA; color: #1B7F4C"><span style="width: 6px; height: 6px; border-radius: 50%; background: #1B7F4C"></span>Issued</span></span>
+<span style="display: inline-flex; align-items: center; justify-content: center; height: 28px; border-radius: 6px; color: #B42318; font-size: 13px; font-weight: 500">Revoke</span>
+</div>
+<div style="display: grid; grid-template-columns: 180px minmax(0, 1fr) 100px 130px 72px; gap: 16px; align-items: center; height: 48px; padding: 0 16px; border-bottom: 1px solid #EEF0F3">
+<span style="font-weight: 500">Halyna Kravets</span>
+<span style="display: flex; align-items: center; gap: 8px; min-width: 0"><span style="font-family: 'IBM Plex Mono', ui-monospace, monospace; font-size: 12px; color: #4B5261; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">q2ws 7xcd 4rfv n5tg b6yh m8uj k3il o9pa s4df g7hj k2lz x5cv</span><button tabindex="-1" type="button" style="flex: none; width: 24px; height: 24px; border-radius: 6px; border: 0; background: transparent; color: #4B5261; display: inline-flex; align-items: center; justify-content: center"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5v-2a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2"/></svg></button></span>
+<span style="font-size: 13px; color: #4B5261">2026-12-13</span>
+<span><span style="display: inline-flex; align-items: center; gap: 6px; height: 22px; padding: 0 8px; border-radius: 999px; font-size: 12px; font-weight: 500; background: #E3F3EA; color: #1B7F4C"><span style="width: 6px; height: 6px; border-radius: 50%; background: #1B7F4C"></span>Issued</span></span>
+<span style="display: inline-flex; align-items: center; justify-content: center; height: 28px; border-radius: 6px; color: #B42318; font-size: 13px; font-weight: 500">Revoke</span>
+</div>
+<div style="display: grid; grid-template-columns: 180px minmax(0, 1fr) 100px 130px 72px; gap: 16px; align-items: center; height: 48px; padding: 0 16px; border-bottom: 1px solid #EEF0F3">
+<span style="font-weight: 500">Oksana Shevchenko</span>
+<span style="display: flex; align-items: center; gap: 8px; min-width: 0"><span style="font-family: 'IBM Plex Mono', ui-monospace, monospace; font-size: 12px; color: #4B5261; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">m4q7 xk2v n3b5 c6d8 e9fg h2jk lmn4 p5q6 r7s8 t9u2 v3w4 x5y6 z7a2</span><button tabindex="-1" type="button" style="flex: none; width: 24px; height: 24px; border-radius: 6px; border: 0; background: transparent; color: #4B5261; display: inline-flex; align-items: center; justify-content: center"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5v-2a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2"/></svg></button></span>
+<span style="font-size: 13px; color: #4B5261">2028-11-21</span>
+<span><span style="display: inline-flex; align-items: center; gap: 6px; height: 22px; padding: 0 8px; border-radius: 999px; font-size: 12px; font-weight: 500; background: #E3F3EA; color: #1B7F4C"><span style="width: 6px; height: 6px; border-radius: 50%; background: #1B7F4C"></span>Issued</span></span>
+<span style="display: inline-flex; align-items: center; justify-content: center; height: 28px; border-radius: 6px; color: #B42318; font-size: 13px; font-weight: 500">Revoke</span>
+</div>
+<div style="display: grid; grid-template-columns: 180px minmax(0, 1fr) 100px 130px 72px; gap: 16px; align-items: center; height: 48px; padding: 0 16px; border-bottom: 1px solid #EEF0F3">
+<span style="font-weight: 500">Petro Ivanenko</span>
+<span style="display: flex; align-items: center; gap: 8px; min-width: 0"><span style="font-family: 'IBM Plex Mono', ui-monospace, monospace; font-size: 12px; color: #4B5261; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">z9xc 2vbn 5mas 7dfg h4jk l6qw e3rt y8ui o2pa s5df g7hj k4lz x6cv</span><button tabindex="-1" type="button" style="flex: none; width: 24px; height: 24px; border-radius: 6px; border: 0; background: transparent; color: #4B5261; display: inline-flex; align-items: center; justify-content: center"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5v-2a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2"/></svg></button></span>
+<span style="font-size: 13px; color: #4B5261">2028-11-21</span>
+<span><span style="display: inline-flex; align-items: center; gap: 6px; height: 22px; padding: 0 8px; border-radius: 999px; font-size: 12px; font-weight: 500; background: #FBF0D6; color: #8A5A00"><span style="width: 6px; height: 6px; border-radius: 50%; background: #8A5A00"></span>Not uploaded</span></span>
+<span style="display: inline-flex; align-items: center; justify-content: center; height: 28px; border-radius: 6px; color: #B42318; font-size: 13px; font-weight: 500">Revoke</span>
+</div>
+<div style="display: grid; grid-template-columns: 180px minmax(0, 1fr) 100px 130px 72px; gap: 16px; align-items: center; height: 48px; padding: 0 16px; border-bottom: 1px solid #EEF0F3">
+<span style="font-weight: 500">Serhii Melnyk</span>
+<span style="display: flex; align-items: center; gap: 8px; min-width: 0"><span style="font-family: 'IBM Plex Mono', ui-monospace, monospace; font-size: 12px; color: #4B5261; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">k7lm n2op q4rs t6uv w8xy z3ab c5de f7gh j2kl m4no p6qr s8tu v3wx</span><button tabindex="-1" type="button" style="flex: none; width: 24px; height: 24px; border-radius: 6px; border: 0; background: transparent; color: #4B5261; display: inline-flex; align-items: center; justify-content: center"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5v-2a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2"/></svg></button></span>
+<span style="font-size: 13px; color: #4B5261">2028-10-02</span>
+<span><span style="display: inline-flex; align-items: center; gap: 6px; height: 22px; padding: 0 8px; border-radius: 999px; font-size: 12px; font-weight: 500; background: #E3F3EA; color: #1B7F4C"><span style="width: 6px; height: 6px; border-radius: 50%; background: #1B7F4C"></span>Issued</span></span>
+<span style="display: inline-flex; align-items: center; justify-content: center; height: 28px; border-radius: 6px; color: #B42318; font-size: 13px; font-weight: 500">Revoke</span>
+</div>
+<div style="display: grid; grid-template-columns: 180px minmax(0, 1fr) 100px 130px 72px; gap: 16px; align-items: center; height: 48px; padding: 0 16px; border-bottom: 1px solid #EEF0F3">
+<span style="font-weight: 500">Tetiana Koval</span>
+<span style="display: flex; align-items: center; gap: 8px; min-width: 0"><span style="font-family: 'IBM Plex Mono', ui-monospace, monospace; font-size: 12px; color: #4B5261; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">a3sd f5gh j7kl z2xc v4bn m6qw e8rt y3ui o5pa s7df g2hj k4lz x6cv</span><button tabindex="-1" type="button" style="flex: none; width: 24px; height: 24px; border-radius: 6px; border: 0; background: transparent; color: #4B5261; display: inline-flex; align-items: center; justify-content: center"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5v-2a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2"/></svg></button></span>
+<span style="font-size: 13px; color: #4B5261">2028-11-21</span>
+<span><span style="display: inline-flex; align-items: center; gap: 6px; height: 22px; padding: 0 8px; border-radius: 999px; font-size: 12px; font-weight: 500; background: #E3F3EA; color: #1B7F4C"><span style="width: 6px; height: 6px; border-radius: 50%; background: #1B7F4C"></span>Issued</span></span>
+<span style="display: inline-flex; align-items: center; justify-content: center; height: 28px; border-radius: 6px; color: #B42318; font-size: 13px; font-weight: 500">Revoke</span>
+</div>
+<div style="display: grid; grid-template-columns: 180px minmax(0, 1fr) 100px 130px 72px; gap: 16px; align-items: center; height: 48px; padding: 0 16px; color: #6B7280">
+<span style="font-weight: 500; text-decoration: line-through">Yurii Hrytsenko</span>
+<span style="display: flex; align-items: center; gap: 8px; min-width: 0"><span style="font-family: 'IBM Plex Mono', ui-monospace, monospace; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">w2er t4yu i6op a8sd f3gh j5kl z7xc v2bn m4qw e6rt y8ui o3pa s5df</span></span>
+<span style="font-size: 13px">2028-03-14</span>
+<span><span style="display: inline-flex; align-items: center; gap: 6px; height: 22px; padding: 0 8px; border-radius: 999px; font-size: 12px; font-weight: 500; background: #FCE8E6; color: #B42318"><span style="width: 6px; height: 6px; border-radius: 50%; background: #B42318"></span>Revoked</span></span>
+<span></span>
+</div>
+</div>
+</main>
+</div>
+</div></div></figure>
+<div class="uam-stack-24">
+<h3 class="uam-h3-lg">Getting started</h3>
+<ol class="uam-steps">
+<li><span class="uam-num">1</span><div><h4>Create the CA</h4><p>Choose a folder and a passphrase, then export the server's files.</p></div></li>
+<li><span class="uam-num">2</span><div><h4>Connect the server</h4><p>Enter the server's address in the Server section.</p></div></li>
+<li><span class="uam-num">3</span><div><h4>Enrol people</h4><p>Choose Enroll a user, then a file or a token.</p></div></li>
+<li><span class="uam-num">4</span><div><h4>Revoke when needed</h4><p>Revoke from the person's row in Users. It takes effect at once.</p></div></li>
+</ol>
+</div>
+</div>
+</div>
+</section>
+
+<section id="security" class="uam-section" aria-labelledby="sec-title">
+<div class="uam-wrap uam-stack-48">
+<div class="uam-head">
+<p class="uam-eyebrow">Security in plain words</p>
+<h2 id="sec-title">Why you can trust it</h2>
+</div>
+<div class="uam-split uam-split-top">
+<ul class="uam-points">
+<li><span class="uam-ico"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="5.5" cy="10.5" r="3"/><path d="m7.6 8.4 5.9-5.9M11.5 4.5 13 6M10 6l1.2 1.2"/></svg></span><div><h3>Your keys stay with you</h3><p>Keys are made and kept by each person: in their identity file, or inside their token. The server never sees them.</p></div></li>
+<li><span class="uam-ico"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 1.5 13 3.5v4c0 3-2.2 5.2-5 6.5-2.8-1.3-5-3.5-5-6.5v-4z"/><path d="M5.6 8l1.7 1.7L10.5 6.5"/></svg></span><div><h3>Everything is signed and checked</h3><p>Every message is signed, and every certificate is checked against your organisation's own CA.</p></div></li>
+<li><span class="uam-ico"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2.5" width="12" height="4.5" rx="1"/><rect x="2" y="9" width="12" height="4.5" rx="1"/><path d="M4.5 4.75h.01M4.5 11.25h.01"/></svg></span><div><h3>The server is not trusted with content</h3><p>It can deliver or delay a message, but it cannot read or forge one.</p></div></li>
+<li><span class="uam-ico"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2 13v-1a4 4 0 0 1 4-4h2a4 4 0 0 1 4 4v1"/><circle cx="7" cy="4.5" r="2.5"/><path d="M12 8.5a2.5 2.5 0 0 0 0-5"/></svg></span><div><h3>Only enrolled people take part</h3><p>Your CA decides who can send and receive, and can revoke anyone at once.</p></div></li>
+</ul>
+<div class="uam-stack-20">
+<div class="uam-panel">
+<h3>What the server can and cannot do</h3>
+<div class="uam-cando">
+<ul aria-label="The server can">
+<li class="uam-can"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m3.5 8.5 3 3 6-7"/></svg>Store encrypted messages</li>
+<li class="uam-can"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m3.5 8.5 3 3 6-7"/></svg>Deliver them</li>
+<li class="uam-can"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m3.5 8.5 3 3 6-7"/></svg>Delay them</li>
+</ul>
+<ul aria-label="The server cannot">
+<li class="uam-cannot"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/></svg>Read them</li>
+<li class="uam-cannot"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/></svg>Forge them</li>
+<li class="uam-cannot"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/></svg>See anyone's keys</li>
+</ul>
+</div>
+</div>
+<div class="uam-panel">
+<h3>Ukraine's national cryptography</h3>
+<dl class="uam-algos">
+<div><dt>DSTU 4145</dt><dd>Signatures and key agreement</dd></div>
+<div><dt>Kupyna</dt><dd>Hash</dd></div>
+<div><dt>Kalyna</dt><dd>Cipher</dd></div>
+</dl>
+</div>
+</div>
+</div>
+</div>
+</section>
+
+<section id="requirements" class="uam-section uam-alt" aria-labelledby="req-title">
+<div class="uam-wrap uam-stack-48">
+<div class="uam-head">
+<p class="uam-eyebrow">Requirements</p>
+<h2 id="req-title">What you need</h2>
+</div>
+<ul class="uam-cards">
+<li class="uam-card"><span class="uam-ico"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="10" height="7" rx="1"/><path d="M1.5 13h13"/></svg></span><h3>A Mac</h3><p>Both apps run on macOS. An Android user app comes later.</p></li>
+<li class="uam-card"><span class="uam-ico"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="12" height="7" rx="1.5"/><path d="M5 5V3.5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1V5"/></svg></span><h3>A DIAMOND 2000 token</h3><p>Only for people whose identity is on a token.</p></li>
+<li class="uam-card"><span class="uam-ico"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2.5" width="12" height="4.5" rx="1"/><rect x="2" y="9" width="12" height="4.5" rx="1"/><path d="M4.5 4.75h.01M4.5 11.25h.01"/></svg></span><h3>Your own server</h3><p>Run by your organisation, with Docker.</p></li>
+</ul>
+<div class="uam-downloads">
+<div class="uam-dl"><svg aria-hidden="true" width="40" height="40" viewBox="100 100 824 824" style="flex: none"><rect x="100" y="100" width="824" height="824" rx="185" fill="#1F4FD1"/><path d="M100 512V285A185 185 0 0 1 285 100H739A185 185 0 0 1 924 285V512Z" fill="#FFFFFF" fill-opacity="0.08"/><rect x="252" y="330" width="520" height="364" rx="44" fill="#FFFFFF"/><path d="M286 372L512 548L738 372" fill="none" stroke="#1F4FD1" stroke-width="32" stroke-linecap="round" stroke-linejoin="round"/><circle cx="724" cy="664" r="112" fill="#E8B33A" stroke="#1F4FD1" stroke-width="28"/><path d="M672 664L708 700L778 628" fill="none" stroke="#171A20" stroke-width="30" stroke-linecap="round" stroke-linejoin="round"/></svg><span><b>UA Messenger</b> for macOS</span><span class="uam-ph">[download link]</span></div>
+<div class="uam-dl"><svg aria-hidden="true" width="40" height="40" viewBox="100 100 824 824" style="flex: none"><rect x="100" y="100" width="824" height="824" rx="185" fill="#171A20"/><path d="M100 512V285A185 185 0 0 1 285 100H739A185 185 0 0 1 924 285V512Z" fill="#FFFFFF" fill-opacity="0.06"/><path d="M512 236L748 318V500C748 652 646 756 512 808C378 756 276 652 276 500V318Z" fill="#E8B33A"/><path d="M424 520L492 588L612 462" fill="none" stroke="#171A20" stroke-width="48" stroke-linecap="round" stroke-linejoin="round"/></svg><span><b>UA Messenger CA</b> for macOS</span><span class="uam-ph">[download link]</span></div>
+</div>
+</div>
+</section>
+
+<section id="faq" class="uam-section" aria-labelledby="faq-title">
+<div class="uam-wrap uam-stack-48 uam-narrow">
+<div class="uam-head">
+<p class="uam-eyebrow">FAQ</p>
+<h2 id="faq-title">Questions</h2>
+</div>
+<div class="uam-faq">
+<details open><summary>What if I lose my token or forget its PIN?</summary><p>Contact your CA. They can enrol you again. Re-enrolment gives you a new UserID, so share the new one with your contacts.</p></details>
+<details><summary>Why do messages disappear after 24 hours?</summary><p>So that little is kept anywhere. Messages are deleted from the server and from your app after 24 hours.</p></details>
+<details><summary>Can the server operator read my messages?</summary><p>No. The server holds only encrypted messages and never has the keys. It can deliver or delay a message, but it cannot read or forge one.</p></details>
+<details><summary>What is a UserID and where do I find mine?</summary><p>A 52-character code that identifies you, shown in groups of four. Yours is under your name in the app's sidebar. Share it so others can add you.</p></details>
+<details><summary>Can I use both a file identity and a token?</summary><p>Yes, as separate identities. Each has its own UserID, contacts and messages.</p></details>
+<details><summary>What happens when someone is revoked?</summary><p>The server stops delivering messages to and from them at once. To take part again, they need to be enrolled again.</p></details>
+</div>
+</div>
+</section>
+
+</main>
+
+<footer class="uam-foot">
+<div class="uam-wrap uam-foot-in">
+<span class="uam-brand"><svg aria-hidden="true" width="28" height="28" viewBox="100 100 824 824" style="flex: none"><rect x="100" y="100" width="824" height="824" rx="185" fill="#1F4FD1"/><path d="M100 512V285A185 185 0 0 1 285 100H739A185 185 0 0 1 924 285V512Z" fill="#FFFFFF" fill-opacity="0.08"/><rect x="252" y="330" width="520" height="364" rx="44" fill="#FFFFFF"/><path d="M286 372L512 548L738 372" fill="none" stroke="#1F4FD1" stroke-width="32" stroke-linecap="round" stroke-linejoin="round"/><circle cx="724" cy="664" r="112" fill="#E8B33A" stroke="#1F4FD1" stroke-width="28"/><path d="M672 664L708 700L778 628" fill="none" stroke="#171A20" stroke-width="30" stroke-linecap="round" stroke-linejoin="round"/></svg><span>UA Messenger</span></span>
+<span class="uam-foot-q">Questions? <span class="uam-ph">[contact your CA]</span></span>
+</div>
+</footer>
+
+</div>
+
+</body>
+</html>
