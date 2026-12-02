@@ -27,9 +27,13 @@ that protocol.
    `userId` still listed in the directory. A user is listed while no CRL has removed them and both certificates are
    within their validity (spec 4.6); lookups, recipients and sessions see listed users only.
 
-6. **CA uploads.** *CA upload certificates* and *CA upload CRL* take no session. Their content is signed by the CA key,
-   and the server verifies it against `CA_root`, which it holds from configuration. The upload may therefore come from
-   any host, and the CA machine stays offline.
+6. **Operations without a session.** The CA operations (*CA register invitation*, *CA answer certification
+   requests*, *CA answer decrypted challenge*, *CA upload certificates* and *CA upload CRL*) carry content signed by
+   the CA key, which the server verifies against `CA_root`, held from configuration. *Fetch enrolments* needs only
+   enrolment IDs: each is derived from a one-time code, which only the CA and the invited user know and which never
+   reaches the server, so only they can name it. *Submit certification requests* and *Submit decrypted challenge* are
+   accepted only for a registered invitation, each in its turn; the identity proof inside is under the code, so the
+   server does not check it.
 
 7. **Errors.** Status codes are 200, 400, 401, 403, 404, 409 and 503 only. Success is always 200. Every other status
    carries a DER `ApiError` body (`application/x-der`). Each `ApiErrorReason` maps to one status, given in the module.
@@ -47,18 +51,22 @@ that protocol.
     - blob: at most 64 MiB;
     - `OuterHeader.recipients`: at most 64 entries, and so at most 64 `UserID`s per *Lookup certificates*;
     - `OuterHeader.blobIds`: at most 32 entries;
-    - *List new messages*: at most 100 entries per response.
+    - *List new messages*: at most 100 entries per response;
+    - *Fetch enrolments*: at most 100 enrolment IDs per request.
 
 10. **Quotas.** Each user keeps at most 1 GiB stored at once: the bodies of the messages they submitted and the blobs
     they uploaded, each counted until its message's TTL ends. A *Submit message* or *Upload blob* beyond that is
-    `403 quotaExceeded`. Operations without a session (*Get challenge*, *Submit auth response* and the CA uploads) are
-    limited to 60 per minute per client IP address; beyond that the answer is `503 unknownStatus`.
+    `403 quotaExceeded`. Operations without a session (*Get challenge*, *Submit auth response*, the enrolment
+    operations and the CA operations) are limited to 60 per minute per client IP address; beyond that the answer is
+    `503 unknownStatus`.
 
 ## MailApi module
 
 The module is self-contained. The protocol structures it carries (`UserID`, `MessageID`, `BlobID`, `OuterEnvelope`,
-`SessionToken`) are repeated here exactly as the protocol defines them; `Certificate` and `CertificateList` are those
-of RFC 5280.
+`SessionToken`, and the invitation of protocol 5.3.2) are repeated here exactly as the protocol defines them;
+`Certificate` and `CertificateList` are those of RFC 5280. The CMC messages of protocol 5.3 are carried as CMS
+`ContentInfo` values and are not repeated: the server checks only their outer form and, for the CA's responses, the
+CA signature.
 
 `ApiErrorReason` reuses the outcome names of the protocol where the meaning is the same. ASN.1 identifiers start with
 a lowercase letter and cannot contain `_`, which gives the camel case:
@@ -121,6 +129,35 @@ SessionTokenBody ::= SEQUENCE {
   issuedAt      GeneralizedTime,
   expiresAt     GeneralizedTime,            -- issuedAt + T_session
   nonce         OCTET STRING (SIZE (16)) }
+
+UserCertificates ::= SEQUENCE {
+  certSig       Certificate,                -- Cert_sig
+  certEnc       Certificate }               -- Cert_enc
+```
+
+#### Enrolment structures (protocol 5.3)
+
+```asn1
+EnrolmentID ::= OCTET STRING (SIZE (16))    -- first 16 bytes of Kupyna-256("MAIL-ENROL-ID-v1" ‖ code)
+
+Invite ::= SEQUENCE {
+  body          InviteBody,
+  signature     OCTET STRING (SIZE (64)) }  -- CA key, DSTU 4145 over Kupyna-256(DER(body)), r ‖ s little-endian
+
+InviteBody ::= SEQUENCE {
+  context       UTF8String,                 -- "MAIL-INVITE-v1"
+  enrolmentId   EnrolmentID,                -- derived from the one-time code
+  displayName   UTF8String,                 -- the CN of the certificates to be issued
+  expiresAt     GeneralizedTime }           -- at most T_invite (7 days) after signing
+
+CmcMessage ::= ContentInfo
+
+EnrolmentMessage ::= SEQUENCE {             -- the body of the four operations that store a CMC message
+  enrolmentId   EnrolmentID,
+  message       CmcMessage }
+
+EnrolmentAck ::= SEQUENCE {
+  enrolmentId   EnrolmentID }
 ```
 
 #### Errors
@@ -134,16 +171,16 @@ ApiError ::= SEQUENCE {
 
 ApiErrorReason ::= ENUMERATED {
   rejected             (1),   -- 400  malformed request: transport rules, DER, version, field rules
-  invalid              (2),   -- 400  uploaded certificate or CRL fails profile, CA signature or validity
+  invalid              (2),   -- 400  certificate, CRL or CA-signed structure fails profile, signature or time
   sessionInvalid       (3),   -- 401  session token missing, malformed, wrong mac or context, or expired
   challengeInvalid     (4),   -- 401  nonce not issued, already used, or older than 60 s
   authenticationFailed (5),   -- 401  Cert_sig fails validation or AuthTBS signature invalid
   senderRevoked        (6),   -- 403  caller's Cert_sig is not in the directory
   notRecipient         (7),   -- 403  caller is not in OuterHeader.recipients
-  notFound             (8),   -- 404  no such path, message or blob for the caller
+  notFound             (8),   -- 404  no such path, message, blob or invitation
   recipientUnknown     (9),   -- 404  a recipient is not in the directory; see userIds
   blobUnknown          (10),  -- 404  blobId is not declared by an unexpired message of the caller; see blobIds
-  duplicate            (11),  -- 409  messageId, blobId or UserID already taken
+  duplicate            (11),  -- 409  messageId, blobId, UserID or enrolmentId taken, or enrolment message out of turn
   certificateRevoked   (12),  -- 409  certificate or UserID was removed by a CRL
   staleCrl             (13),  -- 409  cRLNumber not greater than the last applied
   unknownStatus        (14),  -- 503  server cannot answer now; retry later
@@ -210,10 +247,6 @@ LookupCertificatesRequest ::= SEQUENCE {
 
 LookupCertificatesResponse ::= SEQUENCE {
   found         SEQUENCE OF UserCertificates }  -- unlisted UserIDs are absent
-
-UserCertificates ::= SEQUENCE {
-  certSig       Certificate,               -- Cert_sig
-  certEnc       Certificate }              -- Cert_enc
 ```
 
 **Failures:** `400 rejected` when `userIds` has a repeated value.
@@ -315,11 +348,129 @@ FetchBlobRequest ::= SEQUENCE {
 **Failures:** `404 notFound` when the blob has not been uploaded or is not declared by an unexpired, visible message
 whose `recipients` contain the caller.
 
-### CA upload certificates `POST /v1/ca/certificates`
+### CA register invitation `POST /v1/invites`
 
-Lists a newly enrolled user in the directory. Called by the CA with no session token. The CA
-signatures on the certificates authenticate the content, so the upload may come from any host and the CA machine stays
-offline.
+Registers an invitation the CA has signed (protocol 5.3.2), so that the server accepts one enrolment for it.
+Called by the CA with no session token, before it gives the person the one-time code.
+
+```asn1
+RegisterInviteRequest ::= Invite
+
+RegisterInviteResponse ::= SEQUENCE {
+  enrolmentId   EnrolmentID }
+```
+
+**Failures:** `400 invalid` when `context` is not `"MAIL-INVITE-v1"`, the signature does not verify with `CA_root`, or
+`expiresAt` is not after now and at most 7 days ahead; `409 duplicate` when `enrolmentId` is registered with a
+different invitation.
+
+**On success:** the invitation is stored. The same invitation registered again is answered 200.
+
+### Submit certification requests `POST /v1/enrolment/request`
+
+Hands the user's `PKIData` with the certification requests (protocol 5.3.4) to the CA. Called by the user's app with
+no session token.
+
+```asn1
+SubmitCertificationRequestsRequest ::= EnrolmentMessage    -- message: the PKIData of protocol 5.3.4
+
+SubmitCertificationRequestsResponse ::= EnrolmentAck
+```
+
+**Failures:** `400 rejected` when `message` is not a `SignedData` with `eContentType` `id-cct-PKIData`; `404 notFound`
+when no invitation is registered with `enrolmentId` or its `expiresAt` has passed; `409 duplicate` when a different
+`PKIData` is already stored for it.
+
+**On success:** the `PKIData` is stored as received. The server checks neither the identity proof nor the signatures
+inside, which the CA does. The same `PKIData` submitted again is answered 200.
+
+### Submit decrypted challenge `POST /v1/enrolment/pop`
+
+Hands the user's `PKIData` with the decrypted challenge (protocol 5.3.6) to the CA. Called by the user's app with no
+session token, after it has read the CA's challenge with *Fetch enrolments*.
+
+```asn1
+SubmitDecryptedChallengeRequest ::= EnrolmentMessage    -- message: the PKIData of protocol 5.3.6
+
+SubmitDecryptedChallengeResponse ::= EnrolmentAck
+```
+
+**Failures:** `400 rejected` when `message` is not a `SignedData` with `eContentType` `id-cct-PKIData`; `404 notFound`
+when no invitation is registered with `enrolmentId`; `409 duplicate` when the CA has not answered the certification
+requests yet, or a different `PKIData` is already stored as the decrypted challenge.
+
+**On success:** the `PKIData` is stored as received. The expiry of the invitation is not checked: the request it
+continues was submitted in time. The server does not open the CA's answer, so after a rejection the `PKIData` is
+stored too and the CA leaves it unanswered. The same `PKIData` submitted again is answered 200.
+
+### Fetch enrolments `POST /v1/enrolment/fetch`
+
+Returns the named enrolments: the invitation and the CMC messages exchanged so far (protocol 5.3). Called with no
+session token, by the user's app for its own enrolment and by the CA for the enrolment of every code it holds; each
+derives the IDs from the codes.
+
+```asn1
+FetchEnrolmentsRequest ::= SEQUENCE {
+  enrolmentIds  SEQUENCE SIZE (1..100) OF EnrolmentID }
+
+FetchEnrolmentsResponse ::= SEQUENCE {
+  found         SEQUENCE OF Enrolment }    -- in request order; unregistered IDs are absent
+
+Enrolment ::= SEQUENCE {
+  invite        Invite,                    -- the bytes as registered
+  messages      SEQUENCE SIZE (0..4) OF CmcMessage }
+    -- as far as they exist, in this order, the bytes as stored: the PKIData with the certification requests,
+    -- the PKIResponse with the challenge, the PKIData with the decrypted challenge, the PKIResponse with the
+    -- certificates
+```
+
+**Failures:** `400 rejected` when `enrolmentIds` has a repeated value.
+
+An enrolment is returned after its invitation has expired too: the user's app can then say so, and the CA still
+answers a request submitted in time. An even number of messages means the user's next `PKIData` is awaited, an odd
+number the CA's next `PKIResponse`.
+
+### CA answer certification requests `POST /v1/enrolment/challenge`
+
+Stores the CA's `PKIResponse` to the certification requests: the challenge or a rejection (protocol 5.3.5). Called by
+the CA with no session token.
+
+```asn1
+AnswerCertificationRequestsRequest ::= EnrolmentMessage    -- message: the PKIResponse of protocol 5.3.5
+
+AnswerCertificationRequestsResponse ::= EnrolmentAck
+```
+
+**Failures:** `400 invalid` when `message` is not a `SignedData` with `eContentType` `id-cct-PKIResponse` whose
+signature verifies with `CA_root`; `404 notFound` when no invitation is registered with `enrolmentId`; `409 duplicate`
+when no certification requests are stored for it, or a different `PKIResponse` already answers them.
+
+**On success:** the `PKIResponse` is stored as received. The server does not open the controls inside. The same
+`PKIResponse` posted again is answered 200.
+
+### CA answer decrypted challenge `POST /v1/enrolment/result`
+
+Stores the CA's `PKIResponse` to the decrypted challenge: the certificates or a rejection (protocol 5.3.7). Called by
+the CA with no session token. An issued pair is listed separately, with *CA upload certificates*.
+
+```asn1
+AnswerDecryptedChallengeRequest ::= EnrolmentMessage    -- message: the PKIResponse of protocol 5.3.7
+
+AnswerDecryptedChallengeResponse ::= EnrolmentAck
+```
+
+**Failures:** `400 invalid` when `message` is not a `SignedData` with `eContentType` `id-cct-PKIResponse` whose
+signature verifies with `CA_root`; `404 notFound` when no invitation is registered with `enrolmentId`; `409 duplicate`
+when no decrypted challenge is stored for it, or a different `PKIResponse` already answers it.
+
+**On success:** the `PKIResponse` is stored as received. The server does not open the controls or the certificates
+inside. The same `PKIResponse` posted again is answered 200.
+
+### CA upload certificates `POST /v1/certificates`
+
+Lists a newly enrolled user in the directory (protocol 5.3.7). Called by the CA with no session token, right after it
+has issued the pair. The CA signatures on the certificates authenticate the content, so the upload may come from any
+host.
 
 ```asn1
 UploadCertificatesRequest ::= UserCertificates
@@ -335,9 +486,10 @@ either or of `CA_root`, or when the subject `UID` of both does not equal
 number is in the last applied CRL or a CRL has removed this `UserID`; `409 duplicate` when the `UserID` is listed
 with a different pair.
 
-**On success:** the pair is listed under the `UserID` with the display name from the subject `CN`.
+**On success:** the pair is listed under the `UserID` with the display name from the subject `CN`. The same pair
+uploaded again is answered 200.
 
-### CA upload CRL `POST /v1/ca/crl`
+### CA upload CRL `POST /v1/crl`
 
 Applies a revocation list. Called by the CA, with no session token. The CA signature on the CRL
 authenticates the content.
