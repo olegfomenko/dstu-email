@@ -41,9 +41,14 @@
         - [5.2.14 Save certificate after it was issued
           `StoreCertificate(usage, cert)`](#5214-save-certificate-after-it-was-issued-storecertificateusage-cert)
         - [5.2.15 Read saved certificates `ReadCertificates`](#5215-read-saved-certificates-readcertificates)
-    - [5.3 Token initialization](#53-token-initialization)
-        - [5.3.1 Proof of possession](#531-proof-of-possession)
-        - [5.3.2 Initialization](#532-initialization)
+    - [5.3 Enrolment](#53-enrolment)
+        - [5.3.1 Token initialization](#531-token-initialization)
+        - [5.3.2 Invite](#532-invite)
+        - [5.3.3 CMC messages](#533-cmc-messages)
+        - [5.3.4 `PKIData` with the certification requests](#534-pkidata-with-the-certification-requests)
+        - [5.3.5 `PKIResponse` with the challenge](#535-pkiresponse-with-the-challenge)
+        - [5.3.6 `PKIData` with the decrypted challenge](#536-pkidata-with-the-decrypted-challenge)
+        - [5.3.7 `PKIResponse` with the certificates](#537-pkiresponse-with-the-certificates)
     - [5.4 Revocation](#54-revocation)
     - [5.5 Authentication](#55-authentication)
     - [5.6 Message structure](#56-message-structure)
@@ -94,6 +99,8 @@ messages addressed to them. Devices hold no persistent secrets.
 3. macOS is used for development and testing only.
 
 **R6.** "Certificate Authorities (CAs) bind a public key to the person".
+The CA issues the enrollment password for the person. The user's app generates the keys on the user's own token and asks
+for the certificates. The CA never generates, sees or holds a user's private keys.
 
 **R7.** "Retention".
 Messages, attachments, and metadata are deleted from the server 24 hours after submission. Clients delete local copies
@@ -101,7 +108,7 @@ after the same period by default. Messages cannot be deleted from the server ear
 
 **R8.** "Key loss is not handled".
 A lost, broken, or locked token means the user loses access to their mailbox. Administrators revoke the old key and
-register a new token as a new identity.
+invite the user again, who enrols a new token as a new identity.
 
 **R9.** "Ukrainian national cryptography".
 All end-to-end operations use DSTU algorithms. The message envelope follows the UA RFC 5652 profile.
@@ -134,21 +141,23 @@ Based on:
 
 ## 2.2 Other standards
 
-| Standard                                                   | Subject                             | Used for                                                  |
-|------------------------------------------------------------|-------------------------------------|-----------------------------------------------------------|
-| PKCS #11 v3.2 (OASIS) + sisp11 extensions (`pkcs11t-ua.h`) | Token API                           | All token operations ([5.2](#52-token-interface-pkcs-11)) |
-| RFC 9846                                                   | TLS 1.3, including exporters (§7.5) | Transport                                                 |
-| PKCS #10 (RFC 2986)                                        | CSR for the signature key           | CSR for the signature key ([5.3.2](#532-initialization))  |
+| Standard                                                   | Subject                             | Used for                                                                       |
+|------------------------------------------------------------|-------------------------------------|--------------------------------------------------------------------------------|
+| PKCS #11 v3.2 (OASIS) + sisp11 extensions (`pkcs11t-ua.h`) | Token API                           | All token operations ([5.2](#52-token-interface-pkcs-11))                      |
+| RFC 9846                                                   | TLS 1.3, including exporters (§7.5) | Transport                                                                      |
+| PKCS #10 (RFC 2986)                                        | CSR for the signature key           | Request for `Cert_sig` ([5.3.4](#534-pkidata-with-the-certification-requests)) |
+| CMC (RFC 5272, RFC 6402)                                   | Certificate management over CMS     | The enrolment exchange ([5.3](#53-enrolment))                                  |
+| CRMF (RFC 4211)                                            | Certificate request message         | Request for `Cert_enc` ([5.3.4](#534-pkidata-with-the-certification-requests)) |
 
 # 3. Entities
 
-| Entity                | Role                                                                                                                                                                                                                                                                                          | Trust                                                                                                                    |
-|-----------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|--------------------------------------------------------------------------------------------------------------------------|
-| User (and client app) | The person and the app on Windows / Android that drives their token: composes, hashes, encrypts and decrypts with host-held keys, validates certificates, talks to the server ([5.7](#57-sending-protocol), [5.8](#58-receiving-protocol))                                                    | Trusted for their own messages; the app is trusted while in use                                                          |
-| User's token          | DIAMOND 2000 holding `SK_sig` and `SK_enc`; performs signing, DH, KDF and key wrapping ([5.2](#52-token-interface-pkcs-11))                                                                                                                                                                   | Trusted to keep the keys and to run the DSTU algorithms correctly                                                        |
-| CA (and client app)   | The operator and the app that verifies the person, initializes tokens, enrolls users ([5.3](#53-token-initialization)), issues certificates and CRLs ([5.4](#54-revocation))                                                                                                                  | Trusted for identity binding; the app is trusted during enrollment                                                       |
-| CA's token            | DIAMOND 2000 holding the CA key; signs certificates and CRLs, plays the sender in POP ([5.3.1](#531-proof-of-possession)); used offline ([4.5](#45-ca))                                                                                                                                       | Trusted root                                                                                                             |
-| Server                | One central service with two functions: **mailbox** (authenticates users ([5.5](#55-authentication)), stores and routes ciphertext, enforces TTL) and **directory** (keeps the set of active certificates; a certificate is valid only while it is listed, [4.6](#46-certificate-management)) | Untrusted for content and for certificate authenticity; trusted for availability, deletion, directory exactness and time |
+| Entity                | Role                                                                                                                                                                                                                                                                                                                                        | Trust                                                                                                                    |
+|-----------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|--------------------------------------------------------------------------------------------------------------------------|
+| User (and client app) | The person and the app on Windows / Android that drives their token: enrols it ([5.3](#53-enrolment)), composes, hashes, encrypts and decrypts with host-held keys, validates certificates, talks to the server ([5.7](#57-sending-protocol), [5.8](#58-receiving-protocol))                                                                | Trusted for their own messages; the app is trusted while in use                                                          |
+| User's token          | DIAMOND 2000 holding `SK_sig` and `SK_enc`; performs signing, DH, KDF and key wrapping ([5.2](#52-token-interface-pkcs-11))                                                                                                                                                                                                                 | Trusted to keep the keys and to run the DSTU algorithms correctly                                                        |
+| CA (and client app)   | The operator and the app that verifies the person, initializes tokens, invites users and approves their enrolment ([5.3](#53-enrolment)), issues certificates and CRLs ([5.4](#54-revocation))                                                                                                                                              | Trusted for identity binding; the app is trusted while it invites and issues                                             |
+| CA's token            | DIAMOND 2000 holding the CA key; signs invitations, certificates, CMC responses and CRLs, and encrypts the proof-of-possession challenge to the user ([5.3.5](#535-pkiresponse-with-the-challenge)); used only on the CA machine ([4.5](#45-ca))                                                                                            | Trusted root                                                                                                             |
+| Server                | One central service with three functions: **mailbox** (authenticates users ([5.5](#55-authentication)), stores and routes ciphertext, enforces TTL), **directory** (keeps the set of active certificates; a certificate is valid only while it is listed, [4.6](#46-certificate-management)) and **enrolment relay** ([5.3](#53-enrolment)) | Untrusted for content and for certificate authenticity; trusted for availability, deletion, directory exactness and time |
 
 ## 3.1 Trust assumptions
 
@@ -158,6 +167,9 @@ Based on:
 
 - The user is identified by their token (R2) and is trusted to keep their PIN
   secret and to plug the token only into a device they trust;
+- Keeping the one-time enrolment code secret until the enrolment ends ([5.3.2](#532-invite));
+- Generating the key pairs on their own token with the correct
+  templates ([5.2.3](#523-generate-new-key-pair-generatekeypairusage), [5.3.4](#534-pkidata-with-the-certification-requests));
 - Performing cryptographic operations, including: hashing, payload encryption and decryption with CEK, blobs encryption
   and decryption;
 - DER parsing and validation ([5.8](#58-receiving-protocol));
@@ -202,38 +214,41 @@ Based on:
 
 **Trusted for**:
 
-- Issuing certificate only for the verified identity via person's identity document and initialization
-  protocol ([5.3](#53-token-initialization))
+- Issuing certificates only for the identity verified with enrollment code ([5.3](#53-enrolment));
 - Binding the identity and its pair of keys to the one `UserID`;
 - Holding a security-officer PIN of every token ([5.2.2](#522-initialize-new-token-inittoken)), which allows
   re-initializing or unblocking a token;
 - During the call of  `InitToken` and setting both PINs, do observe, but not store, user's PIN as
   typed ([5.2.2](#522-initialize-new-token-inittoken));
-- Executing key generation on the user's token with the correct
-  templates ([5.2.3](#523-generate-new-key-pair-generatekeypairusage));
+- Generating each one-time enrolment code, handing it to the person only, and keeping it
+  secret ([5.3.2](#532-invite));
 - Revoking keys ([5.4](#54-revocation)).
 
 **Not trusted for**:
 
-- Message content, which it never holds the keys for.
+- Message content, which it never holds the keys for;
+- User private keys, which it never generates or sees ([5.3](#53-enrolment)).
 
 **If compromised**:
 
-- The attacker can enroll a false identity, learn user PINs as typed, substitute a key pair of their own
-  making for a user's keys at enrollment (and so later read that user's messages and sign as them), and unblock a stolen
-  token with its security-officer PIN. Issuing certificates still needs the CA's token.
+- The attacker can enrol a false identity under any display name, learn user PINs as typed and one-time codes, use a
+  code to enrol keys of their own making in place of the invited user (who then sees the enrolment rejected or taken),
+  and unblock a stolen token with its security-officer PIN. Issuing certificates still needs the CA's token. Already
+  enrolled keys stay with their users.
 
 ### 3.1.4 CA's token
 
 **Trusted for**:
 
 - Being the single root of identity
-- Generating the ephemeral key and wrapping the challenge in POP ([5.3.1](#531-proof-of-possession))
+- Generating the ephemeral key and wrapping the key that encrypts the proof-of-possession challenge
+  ([5.3.5](#535-pkiresponse-with-the-challenge))
 - Same trust assumptions as for user's token ([3.1.2](#312-users-token))
 
 **Not trusted for**:
 
-- Message content or availability. The CA's token is offline during normal operation.
+- Message content or availability. The CA's token is used only on the CA machine, which is online only while it
+  exchanges invitations, enrolments and CRLs with the server ([4.5](#45-ca)).
 
 **If compromised**:
 
@@ -251,6 +266,8 @@ Based on:
   requests without a valid token ([5.5](#55-authentication));
 - Rejecting a second submission of a `messageId` within `T_dup` ([5.7](#57-sending-protocol));
 - Rejecting a submission whose recipient key entries do not match `recipients` ([5.7](#57-sending-protocol));
+- Accepting one enrolment per registered, unexpired invitation and relaying its CMC requests and responses between the
+  user and the CA ([5.3](#53-enrolment));
 - Exposing the TLS endpoint the client knows in advance ([5.5](#55-authentication));
 - Time ([5.1.1](#511-time));
 - Non-disclosure of messages metadata to third-parties and non-recipients.
@@ -260,10 +277,12 @@ Based on:
 - Confidentiality, integrity or authorship of messages, which are protected end to end
   ([5.6.3](#563-signeddata));
 - Authenticity of certificates, which clients verify against the pinned CA;
+- The enrolment exchange: the request is bound to the one-time code, which the server never learns, and the
+  invitation and the responses carry the CA signature ([5.3](#53-enrolment));
 
 **If compromised**:
 
-- The attacker reads all metadata, withholds or delays messages, keeps a revoked certificate listed,
+- The attacker reads all metadata, withholds or delays messages and enrolments, keeps a revoked certificate listed,
   re-delivers a stored message to its recipients, and shifts the clock used for the TTL and skew checks within the
   bounds the clients accept. Message content and authorship stay protected.
 
@@ -271,13 +290,13 @@ Based on:
 
 ## 4.1 Keys
 
-Each user has two persistent key pairs on their token (generated as
-in [5.2.3](#523-generate-new-key-pair-generatekeypairusage)):
+Each user has two persistent key pairs on their token, generated by the user's app at enrolment
+([5.2.3](#523-generate-new-key-pair-generatekeypairusage), [5.3.4](#534-pkidata-with-the-certification-requests)):
 
-| Key      | Token attributes (PKCS #11)             | X.509 keyUsage     | Used for                                                                                                                                         |
-|----------|-----------------------------------------|--------------------|--------------------------------------------------------------------------------------------------------------------------------------------------|
-| `SK_sig` | `CKA_SIGN = TRUE`, `CKA_DERIVE = FALSE` | `digitalSignature` | Server authentication ([5.5](#55-authentication)), message signatures ([5.6.3](#563-signeddata)), registration ([5.3](#53-token-initialization)) |
-| `SK_enc` | `CKA_DERIVE = TRUE`, `CKA_SIGN = FALSE` | `keyAgreement`     | Receiving encrypted messages ([5.8](#58-receiving-protocol))                                                                                     |
+| Key      | Token attributes (PKCS #11)             | X.509 keyUsage     | Used for                                                                                                                           |
+|----------|-----------------------------------------|--------------------|------------------------------------------------------------------------------------------------------------------------------------|
+| `SK_sig` | `CKA_SIGN = TRUE`, `CKA_DERIVE = FALSE` | `digitalSignature` | Server authentication ([5.5](#55-authentication)), message signatures ([5.6.3](#563-signeddata)), enrolment ([5.3](#53-enrolment)) |
+| `SK_enc` | `CKA_DERIVE = TRUE`, `CKA_SIGN = FALSE` | `keyAgreement`     | Receiving encrypted messages ([5.8](#58-receiving-protocol))                                                                       |
 
 Both private keys: `CKA_TOKEN = TRUE`, `CKA_PRIVATE = TRUE`, `CKA_SENSITIVE = TRUE`, `CKA_EXTRACTABLE = FALSE`,
 `CKA_DECRYPT = FALSE`, `CKA_UNWRAP = FALSE`. `CKA_ID` of each key, its public key, and its certificate is the
@@ -349,17 +368,22 @@ signature binds both keys to one identity.
 
 ## 4.5 CA
 
-The Certificate Authority key is stored inside a dedicated DIAMOND token and used only on an offline or isolated
-machine, only to issue user certificates ([5.3.2](#532-initialization)) and to sign Certificate Revocation Lists (CRLs,
-[5.4](#54-revocation)). Clients pin the CA root certificate `CA_root`, which the CA hands to each user with the token,
-in a file together with the server details ([5.3.2](#532-initialization)).
+The Certificate Authority key is stored inside a dedicated DIAMOND token and used only on the CA machine. That machine
+is offline except while it exchanges enrolment data and CRLs with the server: it registers invitations
+([5.3.2](#532-invite)), fetches the CMC requests and posts its responses ([5.3.5](#535-pkiresponse-with-the-challenge),
+[5.3.7](#537-pkiresponse-with-the-certificates)), lists issued pairs, and uploads Certificate Revocation Lists (
+CRLs, [5.4](#54-revocation)). The CA key signs only certificates, invitations, CMC responses and CRLs. Clients pin the
+CA root certificate `CA_root` (the app knows it in advance, as it knows the server's TLS
+certificate ([5.5](#55-authentication)), and never takes it from the server).
 
 ## 4.6 Certificate management
 
 The server maps `UserID` ([4.4](#44-userid)) to a triple `Cert_sig`, `Cert_enc` ([4.2](#42-certificate-profile)), and
 display name. The certificate is valid if and only if it is signed by the CA, is within its validity period, and known
-to the server. Certificate revocation is removal of the certificate from the server by sending a signed CRL to the
-server ([5.4](#54-revocation)). Only the CA can revoke certificates. The server is trusted to store a valid set of
+to the server. The CA lists a pair when it issues it, after the proof of
+possession ([5.3.7](#537-pkiresponse-with-the-certificates)). A pair that was never listed is never valid. Certificate
+revocation is removal of the certificate from the server by sending a signed CRL to the server
+([5.4](#54-revocation)). Only the CA can revoke certificates. The server is trusted to store a valid set of
 certificates. Clients take certificates and their presence from the directory over the authenticated session
 ([5.5](#55-authentication)).
 
@@ -387,7 +411,8 @@ flowchart LR
         T_CA["DIAMOND 2000 token"] -- " PKCS #11 (sisp11) " --- CA["CA"]
     end
 
-    CA -- " user certificates, CRLs " --> S
+    C -- " CMC requests " --> S
+    CA -- " invitations, CMC responses, user certificates, CRLs " --> S
 ```
 
 ### 5.1.1 Time
@@ -555,11 +580,11 @@ frees their memory, as checked on a DIAMOND 2000 with firmware 8.5.
 rv = C_InitPIN(hSession, userPin, userPinLen);
 ```
 
-The `userPin`, `userPinLen` are typed by the user on the registration workstation; the CA does not see them.
+The `userPin`, `userPinLen` are typed by the user on the CA workstation. The CA should not see them.
 
 The security officer may create no objects on this token (`CKR_DEVICE_ERROR`), so everything enrolment stores is
-written as the user. Any failure during enrolment is handled by starting again from this section; once `C_SetPIN` has
-succeeded, the SO PIN in force is the new one.
+written as the user, by the user's app ([5.3.4](#534-pkidata-with-the-certification-requests)). Any failure here is
+handled by starting again from this section.
 
 Finally, we end the security-officer login.
 
@@ -569,8 +594,9 @@ Finally, we end the security-officer login.
 rv = C_Logout(hSession);
 ```
 
-The CA then logs in as the user (`C_Login(hSession, CKU_USER, …)`) to generate the keys
-([5.2.3](#523-generate-new-key-pair-generatekeypairusage)).
+No keys are generated here. The user's app later logs in as the user (`C_Login(hSession, CKU_USER, …)`) and
+generates
+them ([5.2.3](#523-generate-new-key-pair-generatekeypairusage), [5.3.4](#534-pkidata-with-the-certification-requests)).
 
 ### 5.2.3 Generate new key pair `GenerateKeyPair(usage)`
 
@@ -1000,36 +1026,430 @@ client then takes exactly one certificate with keyUsage `digitalSignature` (`Cer
 `keyAgreement` (`Cert_enc`) ([4.1](#41-keys)), each with a `CKA_ID` that matches a private key (`FindKey`,
 [5.2.5](#525-search-for-the-key-findkeykeyclass-id)); otherwise the token is rejected.
 
-## 5.3 Token initialization
+## 5.3 Enrolment
 
-### 5.3.1 Proof of possession
+The CA verifies the person and authorizes exactly one enrolment. The user's app generates the keys on the user's token
+and requests the certificates from the CA. The server relays the exchange, so neither side has to be online at the same
+time as the other. The CA never generates, sees or holds the user's private keys (R6).
 
-The user has to prove that they really know the private key for `PK_enc`. The proof is indirect (RFC 4211, section
-4.3): the CA issues `Cert_enc` first ([5.3.2](#532-initialization)), encrypts a random challenge to it as an
-`EnvelopedData`, and only the holder of `SK_enc` can decrypt it. Expect `v` equal to the challenge; otherwise
-registration stops and both certificates are discarded, reaching neither the token nor the directory.
+The exchange is Certificate Management over CMS (CMC, RFC 5272 as updated by RFC 6402) with the algorithms of
+[2.1](#21-ua-standards-register). We additionally define the `Invite` [5.3.2](#532-invite) structure (that names the
+enrolment and the person), and the server operations that store and return the exchanged structures (server API).
+
+During the enrollment proces, the user and the CA exchange several messages wrapped into `PKIData` (and signed by the
+user) and `PKIResponse` (signed by the CA).
+
+```mermaid
+sequenceDiagram
+    participant TU as User token
+    actor U as User
+    participant S as Server
+    actor CA as CA
+    participant TCA as CA token
+    U ->> CA: Presents the token and an ID document
+    CA ->> CA: Verifies identity
+    CA ->> TU: (Optionally) InitToken(SO PIN, user PIN), no keys
+    CA ->> TCA: Sign(H(InviteBody))
+    CA ->> S: Invite
+    CA -->> U: One-time code
+    Note over CA: The CA may go offline
+    U ->> S: Fetch the enrolment by enrolmentId (from the code)
+    S -->> U: Invite
+    U ->> TU: GenerateKeyPair(sig), GenerateKeyPair(enc)
+    U ->> TU: Sign the PKCS#10 request, Sign the SignedData
+    U ->> S: PKIData with the certification requests
+    Note over U: The user may go offline
+    CA ->> S: Fetch the enrolments of its codes
+    S -->> CA: Invite, PKIData
+    CA ->> CA: Check the code proof, signatures, points, operator decides
+    CA ->> TCA: Encrypt the challenge y to PK_enc, Sign the SignedData
+    CA ->> S: PKIResponse with the challenge
+    U ->> S: Fetch the enrolment
+    S -->> U: PKIResponse with the challenge
+    U ->> TU: DeriveKEK(SK_enc, E, ukm, unwrap), UnwrapCEK
+    U ->> TU: Sign the SignedData
+    U ->> S: PKIData with the decrypted challenge
+    CA ->> S: Fetch the enrolments of its codes
+    S -->> CA: PKIData with the decrypted challenge
+    CA ->> CA: Check the decrypted challenge, issue Cert_sig and Cert_enc
+    CA ->> TCA: Sign the certificates, Sign the SignedData
+    CA ->> S: PKIResponse with the certificates, and lists the pair
+    U ->> S: Fetch the enrolment
+    S -->> U: PKIResponse with the certificates
+    U ->> TU: StoreCertificate(Cert_sig), StoreCertificate(Cert_enc)
+```
+
+### 5.3.1 Token initialization
+
+If needed, the CA may initialize or wipe and re-initialize user's token ([5.2.2](#522-initialize-new-token-inittoken)).
+It sets its own SO PIN and the user PIN, which the person types on the CA workstation.
+
+### 5.3.2 Invite
+
+The `Invite` is the CA's permission for one enrolment. It specifies the display name for future certificates, deadline
+and enrollment identifier. The CA builds and submits it to the server after verifying the person.
+
+First the CA generates the one-time `code = Random(16)` (128 bits) with the CA token's `Random`
+([5.2.10](#5210-get-random-bytes-randomn)) combined with its host DRBG as in [5.7](#57-sending-protocol). The code is
+the shared secret of CMC (RFC 5272 §6.2.1): it proves later that the certification requests come from the invited person
+([5.3.4](#534-pkidata-with-the-certification-requests)). It is shown to the person in its text form, base32, lowercase,
+no padding, 26 characters; everywhere below, "the code" is this text form. The enrolment is named by an identifier
+derived from it:
 
 ```
-1. CA:   challenge = Random(32)
-         env = EnvelopedData(recipients = {Cert_enc}, content = challenge)
-
-2. User: v = decrypt(env) with SK_enc
-
-3. CA:   POP passes iff v = challenge
+enrolmentId = first 16 bytes of Kupyna-256( "MAIL-ENROL-ID-v1" ‖ code )
 ```
 
-The `env` is an `EnvelopedData` ([5.6.2](#562-envelopeddata)) built exactly as for a message, with one recipient,
-except that `encryptedContentInfo.contentType` is `id-data` and the content is the 32-byte `challenge` instead of a
-`SignedData`. The CA plays the sender on its own token ([5.7](#57-sending-protocol)): `GenerateEphemeral`
-([5.2.4](#524-generate-new-ephemeral-key-generateephemeral)), `DeriveKEK(e, PK_enc, ukm, wrap)`
-([5.2.9](#529-derive-key-encryption-key-derivekekhprivate-point-ukm-role)) with a fresh `ukm`, `ImportCEK`
-and `WrapCEK` of a random CEK ([5.2.11](#5211-import-content-encryption-key-importcekcek),
-[5.2.12](#5212-wrap-content-encryption-key-wrapcekhkek-hcek)), and the challenge encrypted under the CEK. The user side
-is the receiving protocol ([5.8](#58-receiving-protocol), checks 1–3 of [5.8.1](#581-verification-order)): the user
-token derives the KEK from `DH(SK_enc, E)` and unwraps the CEK. The two KEKs are equal, and so `v = challenge`, only if
-`SK_enc` matches `PK_enc`. Afterwards `e`, the CEK and both KEKs are destroyed on their tokens. A certificate that
-failed POP is never listed, and a certificate is valid only while listed ([4.6](#46-certificate-management)), so no
-revocation is needed.
+It is not required that `enrolmentId` have to be public, but since only the CA and the person know the code, only they
+can name the enrolment to the server.
+
+```asn1
+Invite ::= SEQUENCE {
+  body          InviteBody,
+  signature     OCTET STRING (SIZE (64)) }
+
+InviteBody ::= SEQUENCE {
+  context       UTF8String,
+  enrolmentId   OCTET STRING (SIZE (16)),
+  displayName   UTF8String,
+  expiresAt     GeneralizedTime }
+```
+
+| Field         | Value                                                                                                                       |
+|---------------|-----------------------------------------------------------------------------------------------------------------------------|
+| `context`     | `"MAIL-INVITE-v1"`                                                                                                          |
+| `enrolmentId` | first 16 bytes of `Kupyna-256( "MAIL-ENROL-ID-v1" ‖ code )`                                                                 |
+| `displayName` | it becomes the `CN` of both certificates ([4.2](#42-certificate-profile))                                                   |
+| `expiresAt`   | at most `T_invite` after signing ([5.12.1](#5121-sizes-and-times))                                                          |
+| `signature`   | the CA token's `Sign` ([5.2.8](#528-sign-message-signhash)) of `Kupyna-256(DER(body))`, 64 B ([5.12.6](#5126-byte-layouts)) |
+
+The CA registers the `Invite` with the server, which keeps it and accepts the first certification request for it until
+`expiresAt`. The CA is responsible for sharing the code with person securely. Since the app already knows `CA_root` and
+the server ([4.5](#45-ca), [5.5](#55-authentication)) the user then will be able to find the `Invite` with it. The CA
+keeps only stores the enrollment code securely, until the enrolment
+deadline ([5.3.7](#537-pkiresponse-with-the-certificates)).
+
+The user's app, given the code, derives `enrolmentId`, fetches the enrolment from the server and verifies the `Invite`:
+the signature with `CA_root`, that it names this `enrolmentId`, and that `expiresAt` has not passed. It shows the
+`displayName` to the person, who confirms it is theirs.
+
+### 5.3.3 CMC messages
+
+The four CMC messages share one CMS form. Each is a `ContentInfo` ([5.6.1](#561-outerenvelope)) with
+`contentType = id-signedData` holding a `SignedData` built as for a message ([5.6.3](#563-signeddata)). The signed
+content is either a `PKIData` (RFC 5272 §3.2.1) from the user or a `PKIResponse` (§4.2.1) from the CA.
+
+| Field                                                            | Message from user  | Message from CA                                                                             |
+|------------------------------------------------------------------|--------------------|---------------------------------------------------------------------------------------------|
+| `EncapsulatedContentInfo.eContentType` and `id-contentType` attr | `id-cct-PKIData`   | `id-cct-PKIResponse`                                                                        |
+| `EncapsulatedContentInfo.eContent`                               | `DER(PKIData)`     | `DER(PKIResponse)`                                                                          |
+| `certificates`                                                   | absent             | absent, except `Cert_sig` and `Cert_enc` in [5.3.7](#537-pkiresponse-with-the-certificates) |
+| `SignerInfo.sid`                                                 | `SKI of `PK_sig`   | `subjectKeyIdentifier` = SKI of `CA_root`                                                   |
+| `SignerInfo.signature`                                           | by user (`SK_sig`) | by CA (`CA_root`)                                                                           |
+
+The user's `SignedData` signature is also the proof of possession of `SK_sig` for everything inside, and it binds
+`PK_enc` to `PK_sig`, since both certification requests are inside one signed `PKIData`.
+
+```asn1
+PKIData ::= SEQUENCE {
+  controlSequence    SEQUENCE SIZE (0..MAX) OF TaggedAttribute,
+  reqSequence        SEQUENCE SIZE (0..MAX) OF TaggedRequest,
+  cmsSequence        SEQUENCE SIZE (0..MAX) OF TaggedContentInfo,
+  otherMsgSequence   SEQUENCE SIZE (0..MAX) OF OtherMsg }
+
+PKIResponse ::= SEQUENCE {
+  controlSequence    SEQUENCE SIZE (0..MAX) OF TaggedAttribute,
+  cmsSequence        SEQUENCE SIZE (0..MAX) OF TaggedContentInfo,
+  otherMsgSequence   SEQUENCE SIZE (0..MAX) OF OtherMsg }
+```
+
+| Field              | Value                                                                                                           |
+|--------------------|-----------------------------------------------------------------------------------------------------------------|
+| `controlSequence`  | the controls: small typed values that provide additional metadata about messages                                |
+| `reqSequence`      | exist only in `PKIData`: the two certification requests ([5.3.4](#534-pkidata-with-the-certification-requests)) |
+| `cmsSequence`      | empty                                                                                                           |
+| `otherMsgSequence` | empty                                                                                                           |
+
+Every control is a `TaggedAttribute` (§3.2.1.1), and every control and request carries a `BodyPartID` (§3.2.2), the
+number by which the other side refers to it:
+
+```asn1
+TaggedAttribute ::= SEQUENCE {
+  bodyPartID         BodyPartID,
+  attrType           OBJECT IDENTIFIER,
+  attrValues         SET OF AttributeValue }
+
+BodyPartID ::= INTEGER (0..4294967295)
+```
+
+| Field        | Value                                                  |
+|--------------|--------------------------------------------------------|
+| `bodyPartID` | fixed per message, as in the table below               |
+| `attrType`   | the control's OID ([5.12.2](#5122-object-identifiers)) |
+| `attrValues` | exactly one value, of the control's type               |
+
+The body part IDs are fixed, so each side knows where to find every part.
+
+| `bodyPartID` | `PKIData` with the certification requests ([5.3.4](#534-pkidata-with-the-certification-requests)) | `PKIResponse` with the challenge ([5.3.5](#535-pkiresponse-with-the-challenge)) | `PKIData` with the decrypted challenge ([5.3.6](#536-pkidata-with-the-decrypted-challenge)) | `PKIResponse` with the certificates ([5.3.7](#537-pkiresponse-with-the-certificates)) |
+|--------------|---------------------------------------------------------------------------------------------------|---------------------------------------------------------------------------------|---------------------------------------------------------------------------------------------|---------------------------------------------------------------------------------------|
+| `1`          | `transactionId`                                                                                   | `transactionId`                                                                 | `transactionId`                                                                             | `transactionId`                                                                       |
+| `2`          | `senderNonce`                                                                                     | `senderNonce`                                                                   | `senderNonce`                                                                               | `senderNonce`                                                                         |
+| `3`          | `identification`                                                                                  | `recipientNonce`                                                                | `recipientNonce`                                                                            | `recipientNonce`                                                                      |
+| `4`          | `identityProofV2`                                                                                 | `statusInfoV2`                                                                  | `decryptedPOP`                                                                              | `statusInfoV2`                                                                        |
+| `5`          | —                                                                                                 | `encryptedPOP`, only when challenged                                            | —                                                                                           | —                                                                                     |
+| `10`         | `tcr`: PKCS #10 for `PK_sig`                                                                      | —                                                                               | `tcr`, the same                                                                             | —                                                                                     |
+| `11`         | `crm`: CRMF for `PK_enc`                                                                          | —                                                                               | `crm`, the same                                                                             | —                                                                                     |
+
+Three controls are in all four messages and tie them into one exchange (§6.6):
+
+```asn1
+TransactionId  ::= INTEGER        -- id-cmc-transactionId
+SenderNonce    ::= OCTET STRING   -- id-cmc-senderNonce
+RecipientNonce ::= OCTET STRING   -- id-cmc-recipientNonce
+```
+
+| Control          | Value                                                                                                                  |
+|------------------|------------------------------------------------------------------------------------------------------------------------|
+| `transactionId`  | 16 random bytes as a positive `INTEGER`, chosen by the user's app in the first `PKIData` and repeated in every message |
+| `senderNonce`    | 16 fresh random bytes in every message                                                                                 |
+| `recipientNonce` | the `senderNonce` of the message being answered; absent in the first `PKIData`                                         |
+
+Each side keeps the `senderNonce` it sent and accepts the next message only if its `recipientNonce` equals it, so a
+message cannot be replayed into another step or another enrolment.
+
+```mermaid
+flowchart TB
+    CI["ContentInfo: id-signedData"]
+    SD["SignedData: signed by SK_sig (user) or the CA key"]
+    PD["PKIData (user): controlSequence, reqSequence"]
+    PR["PKIResponse (CA): controlSequence"]
+    CI --> SD
+    SD --> PD
+    SD --> PR
+```
+
+### 5.3.4 `PKIData` with the certification requests
+
+The user's first message asks for the two certificates and proves that the sender knows the code.
+
+The user's app opens the token and logs in with the user PIN ([5.2.1](#521-session)). The token MUST hold no key
+labelled `LABEL_SIG` or `LABEL_ENC` — otherwise it was not initialized for this enrolment and the app stops. The app
+generates `SK_sig` and `SK_enc` ([5.2.3](#523-generate-new-key-pair-generatekeypairusage)), reads `PK_sig` and `PK_enc`
+([5.2.6](#526-get-public-key-by-object-publicpointhpublickey)), and computes both SKIs
+([4.3](#43-subject-key-identifier-ski)) and the `UserID` ([4.4](#44-userid)). Then it builds the `PKIData`:
+
+| Field                             | Value                                                                                                                                                       |
+|-----------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `controlSequence`                 | four controls, body parts `1` to `4`, in this order:                                                                                                        |
+| ↳ `transactionId`                 | random ID of this enrolment exchange, repeated in all four messages ([5.3.3](#533-cmc-messages))                                                            |
+| ↳ `senderNonce`                   | fresh random value that the CA's answer must echo ([5.3.3](#533-cmc-messages))                                                                              |
+| ↳ `identification`                | `enrolmentId` in text form ([Proof of the code](#proof-of-the-code))                                                                                        |
+| ↳ `identityProofV2`               | MAC over `reqSequence` under a key made from the code ([Proof of the code](#proof-of-the-code))                                                             |
+| `reqSequence`                     | two certification requests: `tcr` for `PK_sig` (body part `10`) and `crm` for `PK_enc` (body part `11`) ([Certification requests](#certification-requests)) |
+| `cmsSequence`, `otherMsgSequence` | empty                                                                                                                                                       |
+
+#### Certification requests
+
+Each request is one `TaggedRequest` (RFC 5272 §3.2.1.2). The signing key uses the PKCS #10 form (
+`TaggedCertificationRequest`), which the key signs itself. The encryption key cannot sign, so it uses the CRMF form (
+`CertReqMsg`), which allows a request without a signature:
+
+```asn1
+TaggedRequest ::= CHOICE {
+  tcr   [0] TaggedCertificationRequest,
+  crm   [1] CertReqMsg }
+```
+
+The definition of `TaggedCertificationRequest` following PKCS #10 for `PK_sig` (RFC 2986):
+
+```asn1
+TaggedCertificationRequest ::= SEQUENCE {
+  bodyPartID            BodyPartID,
+  certificationRequest  CertificationRequest }
+
+CertificationRequest ::= SEQUENCE {
+  certificationRequestInfo  CertificationRequestInfo,
+  signatureAlgorithm        AlgorithmIdentifier,
+  signature                 BIT STRING }
+
+CertificationRequestInfo ::= SEQUENCE {
+  version        INTEGER (0),
+  subject        Name,
+  subjectPKInfo  SubjectPublicKeyInfo,
+  attributes     [0] Attributes }
+```
+
+| Field                | Value                                                                                                                                                            |
+|----------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `bodyPartID`         | `10`                                                                                                                                                             |
+| `version`            | `0`                                                                                                                                                              |
+| `subject`            | `UID=<UserID>, CN=<Invite displayName>` ([4.2](#42-certificate-profile))                                                                                         |
+| `subjectPKInfo`      | SPKI of `PK_sig`, as in the certificate ([4.2](#42-certificate-profile))                                                                                         |
+| `attributes`         | `extensionRequest` with the `subjectKeyIdentifier` extension = SKI of `PK_sig`                                                                                   |
+| `signatureAlgorithm` | `Dstu4145WithDstu7564(256)pb`, no parameters                                                                                                                     |
+| `signature`          | `SK_sig` on the token over `Kupyna-256(DER(certificationRequestInfo))` ([5.2.8](#528-sign-message-signhash)), in the X.509 layout ([5.12.6](#5126-byte-layouts)) |
+
+The definition of `CertReqMsg` following CRMF for `PK_enc` (RFC 4211):
+
+```asn1
+CertReqMsg ::= SEQUENCE {
+  certReq    CertRequest,
+  popo       ProofOfPossession OPTIONAL,
+  regInfo    SEQUENCE SIZE (1..MAX) OF AttributeTypeAndValue OPTIONAL }
+
+CertRequest ::= SEQUENCE {
+  certReqId     INTEGER,
+  certTemplate  CertTemplate,
+  controls      Controls OPTIONAL }
+
+CertTemplate ::= SEQUENCE {   -- only the fields used here
+  subject       [5] Name,
+  publicKey     [6] SubjectPublicKeyInfo,
+  extensions    [9] Extensions }
+```
+
+| Field                     | Value                                                                                                                            |
+|---------------------------|----------------------------------------------------------------------------------------------------------------------------------|
+| `certReqId`               | `11`, which CMC uses as the body part ID                                                                                         |
+| `certTemplate.subject`    | `UID=<UserID>, CN=<Invite displayName>`, the same as in `tcr`                                                                    |
+| `certTemplate.publicKey`  | SPKI of `PK_enc`                                                                                                                 |
+| `certTemplate.extensions` | `subjectKeyIdentifier` = SKI of `PK_enc`, by which the CA addresses the challenge ([5.3.5](#535-pkiresponse-with-the-challenge)) |
+| `controls`, `regInfo`     | absent                                                                                                                           |
+| `popo`                    | absent                                                                                                                           |
+
+#### Proof of the code
+
+Following RFC 5272 (§6.2.1, §6.2.3) we use the following controls to prove that the request comes from the holder of the
+code:
+
+- `identification` — is a CMC control holding a text string that names the shared secret to the receiver (§6.2.3). We
+  put the `enrolmentId` in text form: base32, lowercase, no padding, 26 characters
+  ([5.12.3](#5123-strings-and-labels)).
+- `identityProofV2` is the proof itself: a MAC over the certification requests under a key made from the code and
+  `identification` (§6.2.1).
+
+```asn1
+Identification ::= UTF8String        -- id-cmc-identification
+
+IdentifyProofV2 ::= SEQUENCE {        -- id-cmc-identityProofV2; "Identify" is RFC 5272's spelling
+  hashAlgID   AlgorithmIdentifier,
+  macAlgID    AlgorithmIdentifier,
+  witness     OCTET STRING }
+```
+
+| Control / field  | Value                                                                                                                                  |
+|------------------|----------------------------------------------------------------------------------------------------------------------------------------|
+| `identification` | `enrolmentId` in text form, as above                                                                                                   |
+| `hashAlgID`      | Kupyna-256                                                                                                                             |
+| `macAlgID`       | Kupyna-256-KMAC                                                                                                                        |
+| `witness`        | `Kupyna-256-KMAC(key, DER(reqSequence))`, 32 B, where `key = Kupyna-256(code ‖ identification)`, both as UTF-8 without type and length |
+
+The `witness` covers `reqSequence` exactly as encoded in the `PKIData`. The app MUST wipe the code and `key` right
+after.
+
+Finally, the app signs the `PKIData` in its `SignedData` with `SK_sig` ([5.3.3](#533-cmc-messages)) and submits it to
+the server. The server stores it if the `Invite` is registered, has not expired and has no request yet. The app keeps
+the `transactionId`, its `senderNonce` and this `ContentInfo` until the enrolment ends, so the user may close it and
+return later. A second `PKIData` of this kind for the same `Invite` is refused.
+
+### 5.3.5 `PKIResponse` with the challenge
+
+Next, upon observing certification request from the user, the CA's either rejects the enrolment or challenges the user
+to prove possession of `SK_enc`.
+
+The CA, whenever it is online, derives the `enrolmentId` of every code it holds and fetches those enrolments from the
+server. The absence of ability to fetch all pending enrollments provides a natural protection from everyone who doesn't
+know the enrollment code. If there is any with the certification requests and no `PKIResponse`, the CA verifies it as
+follows:
+
+1. The `Invite` signature verifies with `CA_root`, matches the content and names the `enrolmentId` the CA asked for.
+2. The `identification` is the text form of that `enrolmentId`, and `witness` verifies with the code
+   ([5.3.4](#534-pkidata-with-the-certification-requests)).
+3. The `PK_sig` from `tcr` and `PK_enc` from `crm` are valid points ([5.11](#511-public-point-validation)).
+4. The PKCS #10 signature and the `SignedData` signature verify with `PK_sig`, and `sid` is the SKI of `PK_sig`.
+5. Both subjects are `UID=<UserID>, CN=<Invite displayName>`, where `UserID = Kupyna-256(DER(SPKI of PK_sig))`
+   ([4.4](#44-userid)).
+
+The CA decides on rejection or approval by sending the `PKIResponse` that carries `transactionId`,
+`senderNonce`,`recipientNonce` ([5.3.3](#533-cmc-messages)) and the status:
+
+```asn1
+CMCStatusInfoV2 ::= SEQUENCE {          -- id-cmc-statusInfoV2, RFC 5272 §6.1.1
+  cMCStatus     CMCStatus,
+  bodyList      SEQUENCE SIZE (1..MAX) OF BodyPartReference,
+  statusString  UTF8String OPTIONAL,
+  otherInfo     OtherStatusInfo OPTIONAL }
+```
+
+| Field          | Rejected                                                      | Challenged                                          |
+|----------------|---------------------------------------------------------------|-----------------------------------------------------|
+| `cMCStatus`    | `failed`                                                      | `failed`: the requests cannot be granted yet (§6.7) |
+| `bodyList`     | `10`, `11`                                                    | `10`, `11`                                          |
+| `otherInfo`    | `failInfo`: `badIdentity` for check 2, `badRequest` otherwise | `failInfo`: `popRequired`                           |
+| `statusString` | absent                                                        | absent                                              |
+
+A rejection ends the enrolment ([5.3.7](#537-pkiresponse-with-the-certificates)). An approval means a challenging user
+to provide POP:
+
+```asn1
+EncryptedPOP ::= SEQUENCE {             -- id-cmc-encryptedPOP, RFC 5272 §6.7
+  request       TaggedRequest,
+  cms           ContentInfo,
+  thePOPAlgID   AlgorithmIdentifier,
+  witnessAlgID  AlgorithmIdentifier,
+  witness       OCTET STRING }
+```
+
+| Field          | Value                                                                                   |
+|----------------|-----------------------------------------------------------------------------------------|
+| `request`      | the unchanged `crm` request                                                             |                                                                                 
+| `cms`          | `ContentInfo` with `id-envelopedData`: challenge `y = Random(32)` encrypted to `PK_enc` |
+| `thePOPAlgID`  | Kupyna-256-KMAC ([5.3.6](#536-pkidata-with-the-decrypted-challenge))                    |
+| `witnessAlgID` | Kupyna-256                                                                              |
+| `witness`      | `Kupyna-256(y)`                                                                         |
+
+The `cms` is an `EnvelopedData` ([5.6.2](#562-envelopeddata)) with one recipient, built exactly as for a message, except
+that:
+
+- the `encryptedContentInfo.contentType` is `id-data`,
+- the content is `y` instead of a `SignedData`,
+- the `rid` is the SKI of `PK_enc` from the `crm` request, since no certificate exists yet.
+
+To encrypt `y` the CA follows exactly the same protocol as described in ([5.7](#57-sending-protocol)). It generates
+random ephemeral keypair, derives KEK, generates random CEK, encrypts `y` with it and wraps CEK with KEK.
+Afterwards ephemeral key, the CEK and the KEK are destroyed on the token. The CA keeps `y` with the code, signs the
+`PKIResponse` and posts it to the server.
+
+### 5.3.6 `PKIData` with the decrypted challenge
+
+Upon observing a requested POP from CA the user decrypts challenge and creates a second message, which only the holder
+of `SK_enc` can do.
+
+The user's app fetches the enrolment and checks the `PKIResponse`: its signature with `CA_root`, `transactionId`, and
+that `recipientNonce` equals its own `senderNonce`. A `failInfo` other than `popRequired` is a rejection
+([5.3.7](#537-pkiresponse-with-the-certificates)). Otherwise, the app decrypts `cms` as a recipient does
+([5.8](#58-receiving-protocol) and checks 1–3 of [5.8.1](#581-verification-order)). The app MUST check that
+`Kupyna-256(y)` equals `witness`, otherwise it stops the enrolment.
+
+The new `PKIData` carries the answer:
+
+```asn1
+DecryptedPOP ::= SEQUENCE {             -- id-cmc-decryptedPOP, RFC 5272 §6.7
+  bodyPartID    BodyPartID,
+  thePOPAlgID   AlgorithmIdentifier,
+  thePOP        OCTET STRING }
+```
+
+| Field / control   | Value                                                                                             |
+|-------------------|---------------------------------------------------------------------------------------------------|
+| `bodyPartID`      | `11`                                                                                              |
+| `thePOPAlgID`     | Kupyna-256-KMAC ([5.3.6](#536-pkidata-with-the-decrypted-challenge))                              |
+| `thePOP`          | `Kupyna-256-KMAC(y, DER(crm request))`, 32 B                                                      |
+| `controlSequence` | `transactionId`, a fresh `senderNonce`, `recipientNonce` = the CA's `senderNonce`, `decryptedPOP` |
+| `reqSequence`     | the same two requests: `tcr` from the first `PKIData`, `crm` from `EncryptedPOP.request`          |
+
+The app signs the `PKIData` with `SK_sig` ([5.3.3](#533-cmc-messages)) and submits it. After decryption of `y` the CEK
+and the KEK are wiped and destroyed.
 
 ```mermaid
 sequenceDiagram
@@ -1039,67 +1459,52 @@ sequenceDiagram
     participant TCA as CA token
     CA ->> TCA: GenerateEphemeral, DeriveKEK(e, PK_enc, ukm, wrap),<br/>ImportCEK(cek), WrapCEK
     TCA -->> CA: E, encryptedKey
-    CA ->> CA: env = EnvelopedData(Cert_enc, Kalyna-CFB-encrypt(cek, iv, challenge))
-    CA ->> User: env
+    CA ->> CA: cms = EnvelopedData(SKI(PK_enc), Kalyna-CFB-encrypt(cek, iv, y))
+    CA ->> User: PKIResponse: EncryptedPOP {crm, cms, witness = H(y)}
+    CA ->> TCA: Destroy e, E, CEK, KEK
     User ->> TU: DeriveKEK(SK_enc, E, ukm, unwrap), UnwrapCEK(encryptedKey)
     TU -->> User: CEK
-    User ->> User: v = Kalyna-CFB-decrypt(CEK, iv, encryptedContent)
-    User -->> CA: v
+    User ->> User: y = Kalyna-CFB-decrypt(CEK, iv, encryptedContent), check H(y) = witness
     User ->> TU: Destroy KEK
-    User ->> User: Wipe CEK, v
-    CA ->> CA: POP passes iff v = challenge
-    CA ->> TCA: Destroy e, E, CEK, KEK
+    User -->> CA: PKIData: DecryptedPOP {thePOP = KMAC(y, crm)}
+    User ->> User: Wipe CEK, y
+    CA ->> CA: The proof passes iff thePOP = KMAC(y, crm)
 ```
 
-### 5.3.2 Initialization
+### 5.3.7 `PKIResponse` with the certificates
 
-After setting up PINs ([5.2.2](#522-initialize-new-token-inittoken)), before issuing certificates, the CA has to verify
-the knowledge of secrets for the provided `PK_sig` and `PK_enc` public keys and bind the encryption key to the signing
-key. Before anything else, the CA validates the public points `PK_sig` and `PK_enc` returned by `PublicPoint`
-([5.11](#511-public-point-validation)) — the registration stops if either is invalid. The CA executes the following
-steps:
+Upon observing the valid POP, the CA's issues the certificates, or rejects the enrolment if the proof failed.
 
-1. For `PK_sig`, the CA generates a Certificate Signing Request (CSR, PKCS#10) by building `CertificationRequestInfo`
-   with `subject = UID=<UserID>, CN=<display name>` ([4.2](#42-certificate-profile)) and the SPKI of `SK_sig`, and the
-   user token signs `H(DER(CertificationRequestInfo))` with `Sign` ([5.2.8](#528-sign-message-signhash)).
-2. For `PK_enc`, the CA builds a custom structure `EncKeyBinding ::= SEQUENCE {context UTF8String, userId UserID, encKey
-   SubjectPublicKeyInfo, createdAt GeneralizedTime}`, where the `context` is `"MAIL-ENCKEY-v1"` (to separate this
-   signature from every other signature made with `SK_sig`), and the `encKey` is the SPKI of `SK_enc`. Then, the user
-   token signs `H(DER(EncKeyBinding))` with `Sign`. After this step, the encryption key is bound to the signing key.
-3. Then, the CA issues `Cert_sig` and `Cert_enc` ([4.2](#42-certificate-profile)) by signing each `tbsCertificate`
-   with the CA key.
-4. Then, the CA and the User execute the POP protocol ([5.3.1](#531-proof-of-possession)) with `Cert_enc`.
+The CA fetches enrolments and if there is any with the decrypted challenge and no answer the CA verifies it as
+following:
 
-Finally, the CA stores both certificates on the user token
-([5.2.14](#5214-save-certificate-after-it-was-issued-storecertificateusage-cert)) and hands them to the server, which
-adds them to the directory ([4.6](#46-certificate-management)). With the token, the user receives a file holding
-`CA_root` and the server details ([4.5](#45-ca)).
+- The CA reads its own `PKIResponse` with the challenge back from the enrolment and verifies its
+  signature.
+- It checks that the new `PKIData` carries the same `transactionId`, that its `recipientNonce` equals
+  the `senderNonce` of that `PKIResponse`, that its `SignedData` verifies with the same `PK_sig`, that its `reqSequence`
+  equals that of the first `PKIData`, and that `thePOP = Kupyna-256-KMAC(y, DER(crm request))`.
 
-```mermaid
-sequenceDiagram
-    participant TU as User token
-    actor U as User
-    actor CA as CA
-    participant TCA as CA token
-    participant S as Server
-    U ->> CA: Presents personal token and<br/> an ID document
-    CA ->> CA: Verifies identity
-    CA ->> TU: InitToken(CA PIN as SO PIN, User PIN)
-    CA ->> TU: C_Login as CKU_USER
-    CA ->> TU: GenerateKeyPair(sig), GenerateKeyPair(enc)
-    TU -->> CA: PublicPoint(sig), PublicPoint(enc)
-    CA ->> CA: Compute SKIs and UserID
-    CA ->> CA: Build CertificationRequestInfo and EncKeyBinding
-    CA ->> TU: Sign(H(CertificationRequestInfo)),<br/>Sign(H(EncKeyBinding))
-    TU -->> CA: Sig_CRI, Sig_EKB
-    CA ->> CA: Verify Sig_CRI and Sig_EKB
-    CA ->> CA: Build TBSCert_sig and TBSCert_enc
-    CA ->> TCA: Sign(H(TBSCert_sig)) for Cert_sig and<br/>Sign(H(TBSCert_enc)) for Cert_enc
-    TCA -->> CA: Cert_sig, Cert_enc
-    Note over U, CA: Run POP with Cert_enc
-    CA ->> TU: StoreCertificate(Cert_sig),<br/>StoreCertificate(Cert_enc)
-    CA ->> S: Save Cert_sig, Cert_enc
-```
+If all pass, the CA builds `Cert_sig` and `Cert_enc` ([4.2](#42-certificate-profile)), signs each `tbsCertificate` with
+the CA key, and answers:
+
+| Field                       | Issued                                           | Rejected                                                      |
+|-----------------------------|--------------------------------------------------|---------------------------------------------------------------|
+| `CMCStatusInfoV2.cMCStatus` | `success`                                        | `failed`                                                      |
+| `CMCStatusInfoV2.bodyList`  | `10`, `11`                                       | `10`, `11`                                                    |
+| `CMCStatusInfoV2.otherInfo` | absent                                           | `failInfo`: `popFailed` for the proof, `badRequest` otherwise |
+| other controls              | `transactionId`, `senderNonce`, `recipientNonce` | the same                                                      |
+| `SignedData.certificates`   | `Cert_sig` and `Cert_enc` (RFC 5272 §4.2)        | absent                                                        |
+
+On success the CA also lists the pair in the directory ([4.6](#46-certificate-management)) and keeps it in its own
+records for revocation ([5.4](#54-revocation)). The CA deletes the code and `y`.
+
+The user's app fetches the enrolment and checks this `PKIResponse` as it checked the first one. On `success` it MUST
+check that both certificates follow the profile ([4.2](#42-certificate-profile)) and verify with `CA_root`, that their
+public keys are `PK_sig` and `PK_enc`, and that both subjects are `UID=<own UserID>, CN=<Invite displayName>`. Then it
+stores both on the token ([5.2.14](#5214-save-certificate-after-it-was-issued-storecertificateusage-cert)).
+
+On a rejection, in either `PKIResponse`, or when its own checks fail, the app destroys both key pairs
+([5.2.7](#527-destroy-key-object-destroyhobject)) and forgets the enrolment.
 
 ## 5.4 Revocation
 
@@ -1131,7 +1536,9 @@ sequenceDiagram
 | extensions            | `cRLNumber` (strictly increasing), `authorityKeyIdentifier`                                                                      |
 
 We assume that the server accepts a CRL only if it verifies against the pinned CA certificate ([4.5](#45-ca)) and its
-`cRLNumber` is greater than the last applied one. This blocks replays.
+`cRLNumber` is greater than the last applied one. This blocks replays. The CA takes the serials from its records of
+issued pairs ([5.3.7](#537-pkiresponse-with-the-certificates)). The server refuses to list any pair with a revoked
+serial.
 
 ## 5.5 Authentication
 
@@ -1855,8 +2262,8 @@ used in a signature verification:
 
 - The recipient validates `E` from `originatorKey` (check 2 in [5.8.1](#581-verification-order));
 - The sender validates each recipient's `PK_R` from `Cert_enc` ([5.7](#57-sending-protocol));
-- The CA validates `PK_sig` and `PK_enc` before building any structure over them ([5.3.2](#532-initialization)) and
-  `PK_enc` before POP ([5.3.1](#531-proof-of-possession)).
+- The CA validates `PK_sig` and `PK_enc` of a certification request before it checks the signatures over them or
+  encrypts to `PK_enc` ([5.3.5](#535-pkiresponse-with-the-challenge)).
 
 A point `P = (x, y)` on the m = 257 curve ([4.2](#42-certificate-profile)) is valid if and only if:
 
@@ -1871,7 +2278,7 @@ point on the curve, so check 3 reduces to a successful decompression, and check 
 the client or the CA software itself. The token's own rejection of invalid
 points ([5.2.9](#529-derive-key-encryption-key-derivekekhprivate-point-ukm-role), [3.1.2](#312-users-token)) is a
 second line of defense. A point that fails validation is a malformed structure: the message is
-REJECTED ([5.8.1](#581-verification-order)), the recipient is not sent to, or the registration stops.
+REJECTED ([5.8.1](#581-verification-order)), the recipient is not sent to, or the enrolment is rejected.
 
 ## 5.12 Parameters and constants
 
@@ -1902,6 +2309,12 @@ REJECTED ([5.8.1](#581-verification-order)), the recipient is not sent to, or th
 | `ZZ` (KDF input, x-coordinate of `K`)   | 33 B, big-endian        |
 | SKI, UserID                             | 32 B                    |
 | `messageId`, `blobId`                   | 16 B                    |
+| `enrolmentId`                           | 16 B, from the code     |
+| One-time enrolment code                 | 16 B random (128 bits)  |
+| CMC `transactionId`, `senderNonce`      | 16 B random             |
+| POP proof value `y`                     | 32 B random             |
+| `identityProofV2.witness`, `thePOP`     | 32 B (Kupyna-256-KMAC)  |
+| `T_invite` (invitation lifetime)        | at most 7 days          |
 | Certificate `serialNumber`              | 128-bit random          |
 
 ### 5.12.2 Object identifiers
@@ -1927,56 +2340,73 @@ REJECTED ([5.8.1](#581-verification-order)), the recipient is not sent to, or th
 | `id-ce-cRLNumber`                               | 2.5.29.20                   |
 | `id-ce-cRLReasons` (`reasonCode`)               | 2.5.29.21                   |
 | `id-ce-authorityKeyIdentifier`                  | 2.5.29.35                   |
+| `extensionRequest` (PKCS #9)                    | 1.2.840.113549.1.9.14       |
+| `id-cct-PKIData` (CMC)                          | 1.3.6.1.5.5.7.12.2          |
+| `id-cct-PKIResponse` (CMC)                      | 1.3.6.1.5.5.7.12.3          |
+| `id-cmc-identification`                         | 1.3.6.1.5.5.7.7.2           |
+| `id-cmc-transactionId`                          | 1.3.6.1.5.5.7.7.5           |
+| `id-cmc-senderNonce`                            | 1.3.6.1.5.5.7.7.6           |
+| `id-cmc-recipientNonce`                         | 1.3.6.1.5.5.7.7.7           |
+| `id-cmc-encryptedPOP`                           | 1.3.6.1.5.5.7.7.9           |
+| `id-cmc-decryptedPOP`                           | 1.3.6.1.5.5.7.7.10          |
+| `id-cmc-statusInfoV2`                           | 1.3.6.1.5.5.7.7.25          |
+| `id-cmc-identityProofV2`                        | 1.3.6.1.5.5.7.7.34          |
 | `id-at-commonName` (`CN`)                       | 2.5.4.3                     |
 | `userId` (`UID`, RFC 4519)                      | 0.9.2342.19200300.100.1.1   |
 
 The curve OID is the registered DSTU 4145 named-curve OID, which UAPKI and the DIAMOND 2000 token know; one OID serves
 certificates and the token's `CKA_EC_PARAMS` (5.2.1). The signature algorithm keeps its own arc
 (`Dstu4145WithDstu7564(256)pb`). Earlier drafts named the curve `1.2.804.2.1.1.1.1.3.6.1.1.2.6`, which UAPKI does not
-define and the token refuses as an unknown curve; certificates and identity files issued with it no longer validate, so
+define and the token refuses as an unknown curve; certificates issued with it no longer validate, so
 a CA created before the change has to be created again and its users enrolled again.
 
 ### 5.12.3 Strings and labels
 
-| Constant                   | Value                                                        |
-|----------------------------|--------------------------------------------------------------|
-| `AuthTBS.context`          | `"MAIL-AUTH-v1"`                                             |
-| `EncKeyBinding.context`    | `"MAIL-ENCKEY-v1"`                                           |
-| `SessionTokenBody.context` | `"MAIL-SESSION-v1"`                                          |
-| TLS exporter label         | `"EXPORTER-Channel-Binding"`, empty context, 32 B (RFC 9266) |
-| `body.mediaType`           | `"text/plain; charset=utf-8"`                                |
-| Token label                | not set: the manufacturer's stays (5.2.2)                    |
-| Key / certificate labels   | `"mail-sig"`, `"mail-enc"`; ephemeral pair `"mail-eph"`      |
-| UserID text form           | base32, lowercase, no padding                                |
-| CA subject                 | `CN=<org> Mail CA`                                           |
-| User subject               | `UID=<UserID base32>, CN=<display name>`                     |
+| Constant                       | Value                                                          |
+|--------------------------------|----------------------------------------------------------------|
+| `AuthTBS.context`              | `"MAIL-AUTH-v1"`                                               |
+| `InviteBody.context`           | `"MAIL-INVITE-v1"`                                             |
+| `enrolmentId` derivation label | `"MAIL-ENROL-ID-v1"` (UTF-8, no terminator)                    |
+| `SessionTokenBody.context`     | `"MAIL-SESSION-v1"`                                            |
+| TLS exporter label             | `"EXPORTER-Channel-Binding"`, empty context, 32 B (RFC 9266)   |
+| `body.mediaType`               | `"text/plain; charset=utf-8"`                                  |
+| Token label                    | not set: the manufacturer's stays (5.2.2)                      |
+| Key / certificate labels       | `"mail-sig"`, `"mail-enc"`; ephemeral pair `"mail-eph"`        |
+| UserID text form               | base32, lowercase, no padding                                  |
+| Enrolment code text form       | base32, lowercase, no padding (26 characters)                  |
+| CMC `identification`           | `enrolmentId` in base32, lowercase, no padding (26 characters) |
+| CA subject                     | `CN=<org> Mail CA`                                             |
+| User subject                   | `UID=<UserID base32>, CN=<display name>`                       |
 
 ### 5.12.4 Fixed field values
 
-| Field                                                         | Value                                                                                   |
-|---------------------------------------------------------------|-----------------------------------------------------------------------------------------|
-| `OuterHeader.version`, `Payload.version`                      | 1                                                                                       |
-| `OuterHeader.suiteId`, `Payload.suiteId`                      | 1                                                                                       |
-| `EnvelopedData.version`                                       | 2                                                                                       |
-| `KeyAgreeRecipientInfo.version`                               | 3                                                                                       |
-| `SignedData.version`                                          | 3                                                                                       |
-| `SignerInfo.version`                                          | 3                                                                                       |
-| Certificate `version`                                         | v3                                                                                      |
-| CRL `version`                                                 | v2                                                                                      |
-| `basicConstraints`                                            | users: `cA = FALSE`; CA: `cA = TRUE, pathLen = 0`                                       |
-| `keyUsage`                                                    | `Cert_sig`: `digitalSignature`; `Cert_enc`: `keyAgreement`; CA: `keyCertSign, cRLSign`  |
-| `DSTU4145Params`                                              | `namedCurve` only, no `dke`                                                             |
-| `AlgorithmIdentifier.parameters` for signature and digest     | absent (Order No. 1236/5/453: signed data 1.11, 4.3.5; certificate 3.6)                 |
-| `AlgorithmIdentifier.parameters` for `originatorKey` and wrap | `NULL` (Order No. 687)                                                                  |
-| `Dstu7624Parameters`                                          | `{ iv = 32 random bytes }`; `q` is not encoded, fixed at 256 by Order No. 687           |
-| `SharedInfo.keyInfo`                                          | `{ id-dstu7624-wrap, NULL }`                                                            |
-| `SharedInfo.suppPubInfo`                                      | `00 00 01 00` (256 bits)                                                                |
-| KDF counter                                                   | `00 00 00 01`                                                                           |
-| `DER(SharedInfo)` length                                      | 95 B with UKM, 27 B without                                                             |
-| `IV1` (`Dstu7624Wrap` outer IV, Order No. 687 item 15)        | `6973271D6E611D06616715046C65504C2020004F6D68011F65610C0C73734714` (hex, as serialized) |
-| Cofactor `h` (m = 257 curve)                                  | 4                                                                                       |
-| `EC_PARAMS` (DER of the curve OID, 5.12.2)                    | `06 0D 2A 86 24 02 01 01 01 01 03 01 01 02 06`                                          |
-| Server TLS                                                    | TLS 1.3 only (RFC 9846); ECDSA P-384 end-entity certificate pinned in the app; no 0-RTT |
+| Field                                                         | Value                                                                                                        |
+|---------------------------------------------------------------|--------------------------------------------------------------------------------------------------------------|
+| `OuterHeader.version`, `Payload.version`                      | 1                                                                                                            |
+| `OuterHeader.suiteId`, `Payload.suiteId`                      | 1                                                                                                            |
+| `EnvelopedData.version`                                       | 2                                                                                                            |
+| `KeyAgreeRecipientInfo.version`                               | 3                                                                                                            |
+| `SignedData.version`                                          | 3                                                                                                            |
+| `SignerInfo.version`                                          | 3                                                                                                            |
+| Certificate `version`                                         | v3                                                                                                           |
+| CRL `version`                                                 | v2                                                                                                           |
+| `basicConstraints`                                            | users: `cA = FALSE`; CA: `cA = TRUE, pathLen = 0`                                                            |
+| `keyUsage`                                                    | `Cert_sig`: `digitalSignature`; `Cert_enc`: `keyAgreement`; CA: `keyCertSign, cRLSign`                       |
+| `DSTU4145Params`                                              | `namedCurve` only, no `dke`                                                                                  |
+| `AlgorithmIdentifier.parameters` for signature and digest     | absent (Order No. 1236/5/453: signed data 1.11, 4.3.5; certificate 3.6)                                      |
+| `AlgorithmIdentifier.parameters` for `originatorKey` and wrap | `NULL` (Order No. 687)                                                                                       |
+| `Dstu7624Parameters`                                          | `{ iv = 32 random bytes }`; `q` is not encoded, fixed at 256 by Order No. 687                                |
+| `SharedInfo.keyInfo`                                          | `{ id-dstu7624-wrap, NULL }`                                                                                 |
+| `SharedInfo.suppPubInfo`                                      | `00 00 01 00` (256 bits)                                                                                     |
+| KDF counter                                                   | `00 00 00 01`                                                                                                |
+| CMC body part IDs                                             | fixed per message ([5.3.3](#533-cmc-messages)); `tcr` (PKCS #10, `PK_sig`) `10`, `crm` (CRMF, `PK_enc`) `11` |
+| CMC `hashAlgID`, `witnessAlgID`                               | Kupyna-256                                                                                                   |
+| CMC `macAlgID`, `thePOPAlgID`                                 | Kupyna-256-KMAC                                                                                              |
+| `DER(SharedInfo)` length                                      | 95 B with UKM, 27 B without                                                                                  |
+| `IV1` (`Dstu7624Wrap` outer IV, Order No. 687 item 15)        | `6973271D6E611D06616715046C65504C2020004F6D68011F65610C0C73734714` (hex, as serialized)                      |
+| Cofactor `h` (m = 257 curve)                                  | 4                                                                                                            |
+| `EC_PARAMS` (DER of the curve OID, 5.12.2)                    | `06 0D 2A 86 24 02 01 01 01 01 03 01 01 02 06`                                                               |
+| Server TLS                                                    | TLS 1.3 only (RFC 9846); ECDSA P-384 end-entity certificate pinned in the app; no 0-RTT                      |
 
 ### 5.12.5 PKCS #11 constants (sisp11 v1.12, `pkcs11t-ua.h`)
 
