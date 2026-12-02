@@ -148,6 +148,7 @@ InviteBody ::= SEQUENCE {
   context       UTF8String,                 -- "MAIL-INVITE-v1"
   enrolmentId   EnrolmentID,                -- derived from the one-time code
   displayName   UTF8String,                 -- the CN of the certificates to be issued
+  validityDays  INTEGER (1..MAX),           -- validity of both certificates, in days from issuance
   expiresAt     GeneralizedTime }           -- at most T_invite (7 days) after signing
 
 CmcMessage ::= ContentInfo

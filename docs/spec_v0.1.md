@@ -336,7 +336,7 @@ TBSCertificate ::= SEQUENCE {
 | signature                                                                             | `Dstu4145WithDstu7564(256)pb`                                                                                                                                                                                           | `Dstu4145WithDstu7564(256)pb`                                                                                                                                                                                           | `Dstu4145WithDstu7564(256)pb`                                                                                                                                                                                           |
 | subject ([4.4](#44-userid))                                                           | `UID=<UserID base32>, CN=<display name>`                                                                                                                                                                                | `UID=<UserID base32>, CN=<display name>`                                                                                                                                                                                | `CN=<org> Mail CA`                                                                                                                                                                                                      |
 | subjectPublicKeyInfo                                                                  | Alg: `Dstu4145WithDstu7564(256)pb`<br><br>Param: `DSTU4145Params { namedCurve 1.2.804.2.1.1.1.1.3.1.1.2.6 }`, no `dke`<br><br>Key: OCTET STRING with the compressed point, little-endian ([5.12.6](#5126-byte-layouts)) | Alg: `Dstu4145WithDstu7564(256)pb`<br><br>Param: `DSTU4145Params { namedCurve 1.2.804.2.1.1.1.1.3.1.1.2.6 }`, no `dke`<br><br>Key: OCTET STRING with the compressed point, little-endian ([5.12.6](#5126-byte-layouts)) | Alg: `Dstu4145WithDstu7564(256)pb`<br><br>Param: `DSTU4145Params { namedCurve 1.2.804.2.1.1.1.1.3.1.1.2.6 }`, no `dke`<br><br>Key: OCTET STRING with the compressed point, little-endian ([5.12.6](#5126-byte-layouts)) |
-| validity                                                                              | CA policy, e.g. 2 years                                                                                                                                                                                                 | CA policy, e.g. 2 years                                                                                                                                                                                                 | ≥ the longest certificate it issues, e.g. 10 years                                                                                                                                                                      |
+| validity                                                                              | `validityDays` of the invitation ([5.3.2](#532-invite))                                                                                                                                                                 | `validityDays` of the invitation ([5.3.2](#532-invite))                                                                                                                                                                 | ≥ the longest certificate it issues, e.g. 10 years                                                                                                                                                                      |
 | basicConstraints                                                                      | `cA = FALSE`                                                                                                                                                                                                            | `cA = FALSE`                                                                                                                                                                                                            | `cA = TRUE, pathLen = 0`                                                                                                                                                                                                |
 | keyUsage                                                                              | `digitalSignature`                                                                                                                                                                                                      | `keyAgreement`                                                                                                                                                                                                          | `keyCertSign`, `cRLSign`                                                                                                                                                                                                |
 | subjectKeyIdentifier ([4.3](#43-subject-key-identifier-ski)) / authorityKeyIdentifier | Both                                                                                                                                                                                                                    | Both                                                                                                                                                                                                                    | Only SKI                                                                                                                                                                                                                |
@@ -1090,8 +1090,9 @@ It sets its own SO PIN and the user PIN, which the person types on the CA workst
 
 ### 5.3.2 Invite
 
-The `Invite` is the CA's permission for one enrolment. It specifies the enrolment identifier, the display name for the
-future certificates and the deadline. The CA builds and submits it to the server after verifying the person.
+The `Invite` is the CA's permission for one enrolment. It specifies the enrolment identifier, the display name and
+validity of the future certificates, and the deadline. The CA builds and submits it to the server after verifying the
+person.
 
 First the CA generates the one-time `code = Random(16)` (128 bits) with the CA token's `Random`
 ([5.2.10](#5210-get-random-bytes-randomn)) combined with its host DRBG as in [5.7](#57-sending-protocol). The code is
@@ -1116,16 +1117,18 @@ InviteBody ::= SEQUENCE {
   context       UTF8String,
   enrolmentId   OCTET STRING (SIZE (16)),
   displayName   UTF8String,
+  validityDays  INTEGER (1..MAX),
   expiresAt     GeneralizedTime }
 ```
 
-| Field         | Value                                                                                                                       |
-|---------------|-----------------------------------------------------------------------------------------------------------------------------|
-| `context`     | `"MAIL-INVITE-v1"`                                                                                                          |
-| `enrolmentId` | first 16 bytes of `Kupyna-256( "MAIL-ENROL-ID-v1" ‖ code )`                                                                 |
-| `displayName` | it becomes the `CN` of both certificates ([4.2](#42-certificate-profile))                                                   |
-| `expiresAt`   | at most `T_invite` after signing ([5.12.1](#5121-sizes-and-times))                                                          |
-| `signature`   | the CA token's `Sign` ([5.2.8](#528-sign-message-signhash)) of `Kupyna-256(DER(body))`, 64 B ([5.12.6](#5126-byte-layouts)) |
+| Field          | Value                                                                                                                       |
+|----------------|-----------------------------------------------------------------------------------------------------------------------------|
+| `context`      | `"MAIL-INVITE-v1"`                                                                                                          |
+| `enrolmentId`  | first 16 bytes of `Kupyna-256( "MAIL-ENROL-ID-v1" ‖ code )`                                                                 |
+| `displayName`  | it becomes the `CN` of both certificates ([4.2](#42-certificate-profile))                                                   |
+| `validityDays` | how long both certificates are valid, in days from issuance ([5.3.7](#537-pkiresponse-with-the-certificates))               |
+| `expiresAt`    | at most `T_invite` after signing ([5.12.1](#5121-sizes-and-times))                                                          |
+| `signature`    | the CA token's `Sign` ([5.2.8](#528-sign-message-signhash)) of `Kupyna-256(DER(body))`, 64 B ([5.12.6](#5126-byte-layouts)) |
 
 The CA registers the `Invite` with the server. The whole enrolment ends by `expiresAt`: the server accepts each of its
 four messages only until then, and neither side continues it afterwards. The CA is responsible for sharing the code
@@ -1499,8 +1502,9 @@ passed, the CA verifies it as follows:
   equals that of the first `PKIData`, and that `thePOP = Kupyna-256-KMAC(y, DER(crm))`
   ([5.3.6](#536-pkidata-with-the-decrypted-challenge)).
 
-If all pass, the CA builds `Cert_sig` and `Cert_enc` ([4.2](#42-certificate-profile)), signs each `tbsCertificate` with
-the CA key, and answers:
+If all pass, the CA builds `Cert_sig` and `Cert_enc` ([4.2](#42-certificate-profile)) with `notBefore` = the time of
+issuance and `notAfter` = `notBefore` + `validityDays` × 86 400 s of the `Invite`, signs each `tbsCertificate` with the
+CA key, and answers:
 
 | Field                       | Issued                                           | Rejected                                                                                           |
 |-----------------------------|--------------------------------------------------|----------------------------------------------------------------------------------------------------|
@@ -1520,8 +1524,9 @@ The CA deletes the code and `y` when the enrolment ends: after posting either a 
 
 The user's app fetches the enrolment and checks this `PKIResponse` as it checked the first one. On `success` it MUST
 check that both certificates follow the profile ([4.2](#42-certificate-profile)) and verify with `CA_root`, that their
-public keys are `PK_sig` and `PK_enc`, and that both subjects are `UID=<own UserID>, CN=<Invite displayName>`. Then it
-stores both on the token ([5.2.14](#5214-save-certificate-after-it-was-issued-storecertificateusage-cert)).
+public keys are `PK_sig` and `PK_enc`, that both subjects are `UID=<own UserID>, CN=<Invite displayName>`, and that both
+have `notAfter` − `notBefore` = `validityDays` × 86 400 s of the `Invite`. Then it stores both on the token
+([5.2.14](#5214-save-certificate-after-it-was-issued-storecertificateusage-cert)).
 
 On a rejection in either `PKIResponse`, when its own checks fail, or when `expiresAt` passes before the certificates
 arrive, the app destroys both key pairs ([5.2.7](#527-destroy-key-object-destroyhobject)) and forgets the enrolment.
