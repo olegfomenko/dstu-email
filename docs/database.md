@@ -70,7 +70,7 @@ erDiagram
     enrolments {
         bytea enrolment_id PK "16 bytes, derived from the one-time code"
         bytea invite "Invite DER as registered"
-        bigint expires_at "InviteBody.expiresAt; certification requests accepted only before it"
+        bigint expires_at "InviteBody.expiresAt; every enrolment message accepted only before it"
         bytea certification_request "PKIData with the certification requests; NULL until submitted"
         bytea challenge "PKIResponse with the challenge or a rejection; NULL until posted"
         bytea decrypted_challenge "PKIData with the decrypted challenge; NULL until submitted"
@@ -94,11 +94,12 @@ store enforces in SQL without a constraint, because the two sides have different
 
 - `crls`: one row per applied CRL with its `cRLNumber` and when it was applied. The last applied number is the
   greatest; a CRL whose number is not greater answers `409 staleCrl`.
-- `users`: one row per user ever listed: the pair `Cert_sig`/`Cert_enc` as DER, the display name, the two serial
-  numbers so a CRL can find the user by serial without parsing certificates, `revoked_by`, and `not_after`, the
-  earlier `notAfter` of the pair. A user is *listed* while `revoked_by` is `NULL` and `not_after` is in the future
-  (4.6); sessions, lookups and the recipient check see listed users only. A CRL sets it to its number instead of deleting the row, so the same `UserID` can
-  never be listed again (`409 certificateRevoked`) and the server keeps which CRL removed whom.
+- `users`: one row per user ever listed: the pair `Cert_sig`/`Cert_enc` as DER, the display name, the two serial numbers
+  so a CRL can find the user by serial without parsing certificates, `revoked_by`, and `not_after`, the earlier
+  `notAfter` of the pair. A user is *listed* while `revoked_by` is `NULL` and `not_after` is in the future (4.6);
+  sessions, lookups and the recipient check see listed users only. A CRL sets it to its number instead of deleting the
+  row, so the same `UserID` can never be listed again (`409 certificateRevoked`) and the server keeps which CRL removed
+  whom.
 - `revoked_serials`: every serial of every applied CRL with the CRL that carried it, whether or not a listed user
   held it. An upload whose pair carries a revoked serial is refused even though the user id is new.
 
@@ -138,10 +139,9 @@ and blobs in one statement.
   the CA signature on the responses: the identity proof, the challenge and the certificates inside are for the CA and
   the user. Each message has its own operation (*Submit certification requests*, *CA answer certification requests*,
   *Submit decrypted challenge*, *CA answer decrypted challenge*): one guarded `UPDATE` that sets its column only when
-  the column before it is set and its own is `NULL` (`certification_request` also only while `expires_at` is in the
-  future), so the four arrive in turn whatever runs concurrently; the invitation is an
-  `INSERT ... ON CONFLICT DO NOTHING`. A message repeated with the same bytes is a retry and is answered as the first
-  was. Rows are kept for good, finished or not, as the record of every enrolment.
+  the column before it is set, its own is `NULL` and `expires_at` is in the future, so the four arrive in turn whatever
+  runs concurrently; the invitation is an `INSERT ... ON CONFLICT DO NOTHING`. A message repeated with the same bytes is
+  a retry and is answered as the first was. Rows are kept for good, finished or not, as the record of every enrolment.
   No row refers to `users`: the pair is listed only by *CA upload certificates*.
 
 ## Lifetimes
@@ -154,10 +154,9 @@ and blobs in one statement.
 | `crls`, `revoked_serials` | never                                                            |
 | `enrolments`              | never; answered, rejected and expired rows are kept              |
 
-Every read filters on TTL, so a message is never served after its TTL whether or not the sweep ran, and no blob
-can be uploaded into an expired message during the `T_dup` window. The sweep (`store::delete_expired`) is housekeeping:
-the
-server runs it every minute from a background task, deleting messages older than `T_dup` with their children and
-nonces past the challenge validity. A submit that meets a message row older than `T_dup` the sweep has not reached
-treats the id as free, deletes the row and stores the new message.
+Every read filters on TTL, so a message is never served after its TTL whether or not the sweep ran, and no blob can be
+uploaded into an expired message during the `T_dup` window. The sweep (`store::delete_expired`) is housekeeping: the
+server runs it every minute from a background task, deleting messages older than `T_dup` with their children and nonces
+past the challenge validity. A submit that meets a message row older than `T_dup` the sweep has not reached treats the
+id as free, deletes the row and stores the new message.
 

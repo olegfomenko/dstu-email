@@ -6,7 +6,7 @@ that protocol.
 
 ## Transport rules
 
-1. **TLS.** TLS 1.3 only (RFC 9846). The client accepts only the server end-entity certificate pinned in the app
+1. **TLS.** TLS 1.3 only (RFC 9846). The client accepts only the server end-entity certificate it pinned in advance
    (ECDSA P-384) and sends nothing on a connection that fails the pin. No 0-RTT: the server accepts no early data and
    the client sends none.
 
@@ -15,11 +15,11 @@ that protocol.
 
 3. **Paths.** Every operation is a fixed path under `/v1`, listed under [API](#api).
 
-4. **Bodies.** A DER body is `application/x-der` and holds exactly one DER value of the `MailApi` type named in the
-   operations table, with no trailing bytes. Parsing is strict DER: indefinite lengths, non-minimal lengths and encoded
-   `DEFAULT` values are rejected. Blob bodies are `application/octet-stream` and hold the ciphertext bytes.
+4. **Bodies.** A DER body is `application/x-der` and holds exactly one DER value of the `MailApi` request type named
+   under its operation, with no trailing bytes. Parsing is strict DER: indefinite lengths, non-minimal lengths and
+   encoded `DEFAULT` values are rejected. Blob bodies are `application/octet-stream` and hold the ciphertext bytes.
 
-5. **Session token.** Every operation whose caller is "User, session" in the operations table carries
+5. **Session token.** Every operation called by the user with a session token (as stated under it) carries
    `Authorization: Bearer <t>`, where `<t>` is `base64url(DER(SessionToken))` (RFC 4648 §5, no padding, no line
    breaks). The token comes from *Submit auth response*, works over any TLS connection to the pinned server, and the
    client keeps it in memory only. On every operation with a session, before reading the body, the server verifies the
@@ -32,8 +32,8 @@ that protocol.
    the CA key, which the server verifies against `CA_root`, held from configuration. *Fetch enrolments* needs only
    enrolment IDs: each is derived from a one-time code, which only the CA and the invited user know and which never
    reaches the server, so only they can name it. *Submit certification requests* and *Submit decrypted challenge* are
-   accepted only for a registered invitation, each in its turn; the identity proof inside is under the code, so the
-   server does not check it.
+   accepted only for a registered, unexpired invitation, each in its turn; the identity proof inside is under the
+   code, so the server does not check it.
 
 7. **Errors.** Status codes are 200, 400, 401, 403, 404, 409 and 503 only. Success is always 200. Every other status
    carries a DER `ApiError` body (`application/x-der`). Each `ApiErrorReason` maps to one status, given in the module.
@@ -177,7 +177,7 @@ ApiErrorReason ::= ENUMERATED {
   authenticationFailed (5),   -- 401  Cert_sig fails validation or AuthTBS signature invalid
   senderRevoked        (6),   -- 403  caller's Cert_sig is not in the directory
   notRecipient         (7),   -- 403  caller is not in OuterHeader.recipients
-  notFound             (8),   -- 404  no such path, message, blob or invitation
+  notFound             (8),   -- 404  no such path, message, blob or invitation, or the invitation expired
   recipientUnknown     (9),   -- 404  a recipient is not in the directory; see userIds
   blobUnknown          (10),  -- 404  blobId is not declared by an unexpired message of the caller; see blobIds
   duplicate            (11),  -- 409  messageId, blobId, UserID or enrolmentId taken, or enrolment message out of turn
@@ -396,12 +396,11 @@ SubmitDecryptedChallengeResponse ::= EnrolmentAck
 ```
 
 **Failures:** `400 rejected` when `message` is not a `SignedData` with `eContentType` `id-cct-PKIData`; `404 notFound`
-when no invitation is registered with `enrolmentId`; `409 duplicate` when the CA has not answered the certification
-requests yet, or a different `PKIData` is already stored as the decrypted challenge.
+when no invitation is registered with `enrolmentId` or its `expiresAt` has passed; `409 duplicate` when the CA has not
+answered the certification requests yet, or a different `PKIData` is already stored as the decrypted challenge.
 
-**On success:** the `PKIData` is stored as received. The expiry of the invitation is not checked: the request it
-continues was submitted in time. The server does not open the CA's answer, so after a rejection the `PKIData` is
-stored too and the CA leaves it unanswered. The same `PKIData` submitted again is answered 200.
+**On success:** the `PKIData` is stored as received. The server does not open the CA's answer, so after a rejection
+the `PKIData` is stored too and the CA leaves it unanswered. The same `PKIData` submitted again is answered 200.
 
 ### Fetch enrolments `POST /v1/enrolment/fetch`
 
@@ -426,9 +425,9 @@ Enrolment ::= SEQUENCE {
 
 **Failures:** `400 rejected` when `enrolmentIds` has a repeated value.
 
-An enrolment is returned after its invitation has expired too: the user's app can then say so, and the CA still
-answers a request submitted in time. An even number of messages means the user's next `PKIData` is awaited, an odd
-number the CA's next `PKIResponse`.
+An enrolment is returned after its invitation has expired too, so the user's app can recognize it. Nothing more is
+accepted for this enrollment (protocol 5.3.2). An even number of messages means the user's next `PKIData` is awaited, an
+odd number the CA's next `PKIResponse`.
 
 ### CA answer certification requests `POST /v1/enrolment/challenge`
 
@@ -442,8 +441,9 @@ AnswerCertificationRequestsResponse ::= EnrolmentAck
 ```
 
 **Failures:** `400 invalid` when `message` is not a `SignedData` with `eContentType` `id-cct-PKIResponse` whose
-signature verifies with `CA_root`; `404 notFound` when no invitation is registered with `enrolmentId`; `409 duplicate`
-when no certification requests are stored for it, or a different `PKIResponse` already answers them.
+signature verifies with `CA_root`; `404 notFound` when no invitation is registered with `enrolmentId` or its
+`expiresAt` has passed; `409 duplicate` when no certification requests are stored for it, or a different `PKIResponse`
+already answers them.
 
 **On success:** the `PKIResponse` is stored as received. The server does not open the controls inside. The same
 `PKIResponse` posted again is answered 200.
@@ -451,7 +451,7 @@ when no certification requests are stored for it, or a different `PKIResponse` a
 ### CA answer decrypted challenge `POST /v1/enrolment/result`
 
 Stores the CA's `PKIResponse` to the decrypted challenge: the certificates or a rejection (protocol 5.3.7). Called by
-the CA with no session token. An issued pair is listed separately, with *CA upload certificates*.
+the CA with no session token, after it has listed an issued pair with *CA upload certificates*.
 
 ```asn1
 AnswerDecryptedChallengeRequest ::= EnrolmentMessage    -- message: the PKIResponse of protocol 5.3.7
@@ -460,17 +460,18 @@ AnswerDecryptedChallengeResponse ::= EnrolmentAck
 ```
 
 **Failures:** `400 invalid` when `message` is not a `SignedData` with `eContentType` `id-cct-PKIResponse` whose
-signature verifies with `CA_root`; `404 notFound` when no invitation is registered with `enrolmentId`; `409 duplicate`
-when no decrypted challenge is stored for it, or a different `PKIResponse` already answers it.
+signature verifies with `CA_root`; `404 notFound` when no invitation is registered with `enrolmentId` or its
+`expiresAt` has passed; `409 duplicate` when no decrypted challenge is stored for it, or a different `PKIResponse`
+already answers it.
 
 **On success:** the `PKIResponse` is stored as received. The server does not open the controls or the certificates
 inside. The same `PKIResponse` posted again is answered 200.
 
 ### CA upload certificates `POST /v1/certificates`
 
-Lists a newly enrolled user in the directory (protocol 5.3.7). Called by the CA with no session token, right after it
-has issued the pair. The CA signatures on the certificates authenticate the content, so the upload may come from any
-host.
+Lists a newly enrolled user in the directory (protocol 5.3.7). Called by the CA with no session token, after it has
+issued the pair and before it posts it with *CA answer decrypted challenge*. The CA signatures on the certificates
+authenticate the content, so the upload may come from any host.
 
 ```asn1
 UploadCertificatesRequest ::= UserCertificates
