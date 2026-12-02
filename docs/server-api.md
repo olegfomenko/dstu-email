@@ -362,10 +362,11 @@ RegisterInviteResponse ::= SEQUENCE {
 ```
 
 **Failures:** `400 invalid` when `context` is not `"MAIL-INVITE-v1"`, the signature does not verify with `CA_root`, or
-`expiresAt` is not after now and at most 7 days ahead; `409 duplicate` when `enrolmentId` is registered with a
-different invitation.
+`expiresAt` is not after now and at most 7 days ahead, or `validityDays` is not positive; `409 duplicate` when
+`enrolmentId` is registered with a different invitation.
 
-**On success:** the invitation is stored. The same invitation registered again is answered 200.
+**On success:** the invitation is stored with the time of registration. The same invitation registered again is answered
+200.
 
 ### Submit certification requests `POST /v1/enrolment/request`
 
@@ -378,12 +379,14 @@ SubmitCertificationRequestsRequest ::= EnrolmentMessage    -- message: the PKIDa
 SubmitCertificationRequestsResponse ::= EnrolmentAck
 ```
 
-**Failures:** `400 rejected` when `message` is not a `SignedData` with `eContentType` `id-cct-PKIData`; `404 notFound`
-when no invitation is registered with `enrolmentId` or its `expiresAt` has passed; `409 duplicate` when a different
-`PKIData` is already stored for it.
+**Failures:** `400 rejected` when `message` is not a `SignedData` with `eContentType` `id-cct-PKIData`, or its
+`reqSequence` does not hold a `tcr` with body part 10 and a `crm` with `certReqId` 11, each with a public key of the
+certificate profile (protocol 4.2); `404 notFound` when no invitation is registered with `enrolmentId` or its
+`expiresAt` has passed; `409 duplicate` when a different `PKIData` is already stored for it.
 
-**On success:** the `PKIData` is stored as received. The server checks neither the identity proof nor the signatures
-inside, which the CA does. The same `PKIData` submitted again is answered 200.
+**On success:** the `PKIData` is stored as received, with the `UserID` of its `PK_sig` and the SKIs of both public keys
+(protocol 4.3, 4.4) for reading. The server checks neither the identity proof nor the signatures inside, which the CA
+does. The same `PKIData` submitted again is answered 200.
 
 ### Submit decrypted challenge `POST /v1/enrolment/pop`
 
