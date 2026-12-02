@@ -19,6 +19,7 @@ are Unix seconds (`BIGINT`); identifiers, serials and certificates are raw bytes
 | TTL   | Message lifetime, 24 h (5.12.1)                         |
 | T_dup | TTL plus the clock skew, how long a message row is kept |
 | SKI   | Subject key identifier                                  |
+| CA    | Certificate authority; signs invitations and answers    |
 
 ## Diagram
 
@@ -65,6 +66,16 @@ erDiagram
         bytea message_id FK
         int position "index in OuterHeader.blobIds"
         bytea data "NULL until uploaded"
+    }
+    enrolments {
+        bytea enrolment_id PK "16 bytes, derived from the one-time code"
+        bytea invite "Invite DER as registered"
+        bigint expires_at "InviteBody.expiresAt; certification requests accepted only before it"
+        bytea certification_request "PKIData with the certification requests; NULL until submitted"
+        bytea challenge "PKIResponse with the challenge or a rejection; NULL until posted"
+        bytea decrypted_challenge "PKIData with the decrypted challenge; NULL until submitted"
+        bytea certificates "PKIResponse with the certificates or a rejection; NULL until posted"
+        bigint updated_at "time of the last message"
     }
 
     messages ||--|{ message_recipients: "listed in OuterHeader.recipients"
@@ -118,6 +129,21 @@ store enforces in SQL without a constraint, because the two sides have different
 Both child tables cascade on the deletion of their message, so expiry of a `messages` row removes its recipients
 and blobs in one statement.
 
+### Enrolment (5.3)
+
+- `enrolments`: one row per invitation the CA registered, with the four CMC messages of the enrolment (5.3) filled in as
+  they arrive, in the order of the columns above: `certification_request`, `challenge`, `decrypted_challenge`,
+  `certificates`. *Fetch enrolments* reads rows by `enrolment_id` only, the primary key, which the user's app and the CA
+  derive from the one-time code; there is no listing. The server opens none of the messages beyond their outer form and
+  the CA signature on the responses: the identity proof, the challenge and the certificates inside are for the CA and
+  the user. Each message has its own operation (*Submit certification requests*, *CA answer certification requests*,
+  *Submit decrypted challenge*, *CA answer decrypted challenge*): one guarded `UPDATE` that sets its column only when
+  the column before it is set and its own is `NULL` (`certification_request` also only while `expires_at` is in the
+  future), so the four arrive in turn whatever runs concurrently; the invitation is an
+  `INSERT ... ON CONFLICT DO NOTHING`. A message repeated with the same bytes is a retry and is answered as the first
+  was. Rows are kept for good, finished or not, as the record of every enrolment.
+  No row refers to `users`: the pair is listed only by *CA upload certificates*.
+
 ## Lifetimes
 
 | Table                     | Removed when                                                     |
@@ -126,6 +152,7 @@ and blobs in one statement.
 | `messages` and children   | `submitted_at` + T_dup has passed; unreadable after TTL          |
 | `users`                   | never; `revoked_by` is set when a CRL revokes one of its serials |
 | `crls`, `revoked_serials` | never                                                            |
+| `enrolments`              | never; answered, rejected and expired rows are kept              |
 
 Every read filters on TTL, so a message is never served after its TTL whether or not the sweep ran, and no blob
 can be uploaded into an expired message during the `T_dup` window. The sweep (`store::delete_expired`) is housekeeping:
