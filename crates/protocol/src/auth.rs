@@ -1,24 +1,20 @@
-//! Authentication (5.5) and registration (5.3.2) structures: `AuthTBS`, `SessionToken`,
-//! `EncKeyBinding`.
+//! Authentication structures (5.5): `AuthTBS`, `SessionToken`.
 
 use der::asn1::{GeneralizedTime, OctetString};
 use der::{Encode, Sequence};
-use spki::SubjectPublicKeyInfoOwned as SubjectPublicKeyInfo;
+use uapkic::dstu4145::{Curve257, Signature};
 use uapkic::hash;
 
-use crate::keys::backend::KeyBackend;
-use crate::KeyId;
-use uapkic::dstu4145::{Curve257, Signature};
-
+use crate::asn1::fixed;
 use crate::error::{require, Result};
-use crate::keys::{self, UserId};
+use crate::keys::backend::KeyBackend;
+use crate::keys::{KeyId, UserId};
 use crate::pki::cert::Certificate;
 use crate::pki::sig;
-use crate::time::UnixSeconds;
+use crate::time::{self, UnixSeconds};
 
 pub const AUTH_CONTEXT: &str = "MAIL-AUTH-v1";
 pub const SESSION_CONTEXT: &str = "MAIL-SESSION-v1";
-pub const ENC_KEY_BINDING_CONTEXT: &str = "MAIL-ENCKEY-v1";
 pub const TLS_EXPORTER_LABEL: &str = "EXPORTER-Channel-Binding";
 /// Challenge validity (5.12.1).
 pub const CHALLENGE_VALIDITY_SECS: u64 = 60;
@@ -99,41 +95,17 @@ impl SessionToken {
     /// Returns the user. Revocation of the user is the directory's check.
     pub fn verify(&self, k_session: &[u8; 32], now: u64) -> Result<UserId> {
         let expected = hash::kmac256(k_session, &self.body.to_der()?)?;
-        let got: [u8; 32] = keys::fixed(&self.mac, "SessionToken.mac length")?;
+        let got: [u8; 32] = fixed(&self.mac, "SessionToken.mac length")?;
         require(hash::tags_equal(&expected, &got), "SessionToken.mac")?;
         require(
             self.body.context == SESSION_CONTEXT,
             "SessionTokenBody.context",
         )?;
         require(
-            crate::time::from_generalized(&self.body.expires_at) > now,
+            time::from_generalized(&self.body.expires_at) > now,
             "SessionToken expired",
         )?;
-        keys::fixed(&self.body.user_id, "SessionTokenBody.userId length")
-    }
-}
-
-/// The structure that binds `SK_enc` to `SK_sig` at registration (5.3.2 step 2).
-#[derive(Clone, Debug, Eq, PartialEq, Sequence)]
-pub struct EncKeyBinding {
-    pub context: String,
-    pub user_id: OctetString,
-    pub enc_key: SubjectPublicKeyInfo,
-    pub created_at: GeneralizedTime,
-}
-
-impl EncKeyBinding {
-    pub fn new(
-        user_id: &UserId,
-        enc_key: SubjectPublicKeyInfo,
-        created_at: GeneralizedTime,
-    ) -> Result<EncKeyBinding> {
-        Ok(EncKeyBinding {
-            context: ENC_KEY_BINDING_CONTEXT.to_owned(),
-            user_id: OctetString::new(user_id.as_slice())?,
-            enc_key,
-            created_at,
-        })
+        fixed(&self.body.user_id, "SessionTokenBody.userId length")
     }
 }
 
@@ -147,14 +119,14 @@ pub struct Challenge {
 
 impl Challenge {
     fn tbs(&self, user_id: &UserId, channel_binding: &[u8; 32]) -> Result<Vec<u8>> {
-        Ok(AuthTbs::new(
+        let tbs = AuthTbs::new(
             &self.server_id,
             &self.nonce,
-            crate::time::generalized(self.issued_at)?,
+            time::generalized(self.issued_at)?,
             user_id,
             channel_binding,
-        )?
-        .to_der()?)
+        )?;
+        Ok(tbs.to_der()?)
     }
 
     /// The client's answer: `Sign(H(DER(AuthTBS)))` with `SK_sig`, `channelBinding` being the TLS
@@ -187,7 +159,7 @@ impl Challenge {
             "challenge expired",
         )?;
         require(
-            keys::user_id(&cert_sig.tbs_certificate.subject_public_key_info)? == *user_id,
+            cert_sig.user_id()? == *user_id,
             "Cert_sig is not the user's",
         )?;
         sig::verify(

@@ -33,10 +33,12 @@ async fn run() -> Fallible<()> {
         .map(String::as_str)
         .unwrap_or("mail-server.toml");
     let config = Config::load(Path::new(path)).map_err(|e| format!("{path}: {e}"))?;
+
     let ca_root = Certificate::from_der(&read(&config.ca.root_der)?)?;
     ca_root
         .validate_ca(&mut Curve257::new()?, protocol::time::now())
         .map_err(|e| format!("{}: {e}", config.ca.root_der.display()))?;
+
     let tls = server::tls::config(&read(&config.tls.cert_pem)?, &read(&config.tls.key_pem)?)?;
     let listener = tokio::net::TcpListener::bind(&config.listen)
         .await
@@ -44,6 +46,7 @@ async fn run() -> Fallible<()> {
     let store = Store::connect(&config.store.url)
         .await
         .map_err(|e| format!("database: {e}"))?;
+
     let mut k_session = Zeroizing::new([0u8; 32]);
     uapkic::drbg::fill(k_session.as_mut_slice())?;
     let state = AppState::new(
@@ -54,6 +57,7 @@ async fn run() -> Fallible<()> {
         store,
         Box::new(SystemClock),
     );
+
     server::log!(
         "mail-server started: listening on {}, serverId {}, CA_root {} valid until {}, database \
          connected and migrated",

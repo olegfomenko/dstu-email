@@ -5,7 +5,6 @@
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
-
 use std::time::Instant;
 
 use axum::extract::Request;
@@ -16,10 +15,11 @@ use axum::Router;
 use protocol::api::ApiErrorReason;
 use protocol::pki::cert::Certificate;
 use protocol::time::UnixSeconds;
+use tokio::sync::{Semaphore, SemaphorePermit};
 use zeroize::Zeroizing;
 
-use crate::error::Fail;
-use crate::handlers::{auth, directory, messages};
+use crate::error::{Fail, Result};
+use crate::handlers::{auth, directory, enrolment, messages};
 use crate::http::PeerIp;
 use crate::store::Store;
 
@@ -47,7 +47,7 @@ pub struct AppState {
     pub t_session: UnixSeconds,
     pub store: Store,
     /// Blob uploads and fetches in flight; each holds up to 64 MiB in memory (rule 9).
-    pub blob_slots: tokio::sync::Semaphore,
+    blob_slots: Semaphore,
     /// Operations without a session this minute, per client IP address (rule 10).
     anonymous: Mutex<(UnixSeconds, HashMap<IpAddr, u32>)>,
     pub clock: Box<dyn Clock>,
@@ -60,17 +60,6 @@ pub const BLOB_SLOTS: usize = 8;
 
 /// How often the sweep of expired rows runs.
 pub const SWEEP_SECS: u64 = 60;
-
-/// Deletes expired rows every [`SWEEP_SECS`], forever. A failed sweep is retried at the next tick.
-pub async fn sweeper(state: SharedState) {
-    let mut tick = tokio::time::interval(std::time::Duration::from_secs(SWEEP_SECS));
-    loop {
-        tick.tick().await;
-        if let Err(e) = crate::store::delete_expired(state.store.get_pool(), state.now()).await {
-            crate::log!("sweep failed: {e}");
-        }
-    }
-}
 
 impl AppState {
     pub fn new(
@@ -87,7 +76,7 @@ impl AppState {
             ca_root,
             t_session,
             store,
-            blob_slots: tokio::sync::Semaphore::new(BLOB_SLOTS),
+            blob_slots: Semaphore::new(BLOB_SLOTS),
             anonymous: Mutex::new((0, HashMap::new())),
             clock,
         })
@@ -103,12 +92,30 @@ impl AppState {
         let Ok(mut window) = self.anonymous.lock() else {
             return false;
         };
-        if window.0 != minute {
-            *window = (minute, HashMap::new());
+        let (current, counts) = &mut *window;
+        if *current != minute {
+            *current = minute;
+            *counts = HashMap::new();
         }
-        let count = window.1.entry(ip).or_insert(0);
+        let count = counts.entry(ip).or_insert(0);
         *count = count.saturating_add(1);
         *count <= protocol::api::ANONYMOUS_PER_MINUTE
+    }
+
+    /// One of the [`BLOB_SLOTS`], held while a blob is in memory; waits for a free one.
+    pub async fn blob_slot(&self) -> Result<SemaphorePermit<'_>> {
+        self.blob_slots.acquire().await.map_err(Fail::fault)
+    }
+}
+
+/// Deletes expired rows every [`SWEEP_SECS`], forever. A failed sweep is retried at the next tick.
+pub async fn sweeper(state: SharedState) {
+    let mut tick = tokio::time::interval(std::time::Duration::from_secs(SWEEP_SECS));
+    loop {
+        tick.tick().await;
+        if let Err(e) = crate::store::delete_expired(state.store.pool(), state.now()).await {
+            crate::log!("sweep failed: {e}");
+        }
     }
 }
 
@@ -126,8 +133,14 @@ pub fn router(state: SharedState) -> Router {
         .route("/v1/messages/list", post(messages::list))
         .route("/v1/messages/fetch", post(messages::fetch_message))
         .route("/v1/blobs/fetch", post(messages::fetch_blob))
-        .route("/v1/ca/certificates", post(directory::upload_certificates))
-        .route("/v1/ca/crl", post(directory::upload_crl))
+        .route("/v1/invites", post(enrolment::register_invite))
+        .route("/v1/enrolment/request", post(enrolment::submit_request))
+        .route("/v1/enrolment/pop", post(enrolment::submit_pop))
+        .route("/v1/enrolment/fetch", post(enrolment::fetch))
+        .route("/v1/enrolment/challenge", post(enrolment::answer_challenge))
+        .route("/v1/enrolment/result", post(enrolment::answer_result))
+        .route("/v1/certificates", post(directory::upload_certificates))
+        .route("/v1/crl", post(directory::upload_crl))
         .fallback(not_found)
         .method_not_allowed_fallback(not_found)
         .layer(middleware::from_fn(log_request))

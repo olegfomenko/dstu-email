@@ -7,14 +7,10 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
-import ua.messenger.protocol.FfiException
-import ua.messenger.protocol.Kind
 import ua.messenger.protocol.RevocationReason
-import ua.messenger.protocol.certificateInfo
 import ua.messenger.protocol.nowSeconds
-import ua.messenger.protocol.validateUserCertificate
 
-/** The CA logic over the protocol bricks and the built library: create, enrol, revoke, back up. */
+/** The CA logic over the protocol bricks and the built library: create, revoke, back up. */
 private const val PASSPHRASE = "a passphrase for the test"
 private const val CA_PASSPHRASE = "the CA's own passphrase"
 
@@ -27,12 +23,11 @@ class CaServiceTest {
     }
 
     @Test
-    fun enrolsRevokesAndReopens() {
+    fun createsRevokesAndReopens() {
         val root = tempDir("ca")
         val ca = CaService.create(File(root, "ca"), CA_PASSPHRASE, "Test CA", "mail.test", 3650)
         assertTrue(File(root, "ca/$KDF_FILE").exists())
         assertTrue(ca.info().subject.contains("Test CA"))
-        assertFailsWith<IllegalStateException> { ca.enroll(File(root, "bob.uaid"), PASSPHRASE, "Bob", 365) }
         val server = Server("127.0.0.1", 8443, ca.state.tlsCert)
         ca.setServer(server)
 
@@ -43,21 +38,12 @@ class CaServiceTest {
         assertTrue(File(root, "env/$TLS_CERT_FILE").readText().startsWith("-----BEGIN CERTIFICATE-----"))
         assertTrue(File(root, "env/$CA_ROOT_FILE").readBytes().contentEquals(File(root, "ca/$CA_ROOT_FILE").readBytes()))
 
-        val aliceFile = File(root, "alice.uaid")
-        val alice = ca.enroll(aliceFile, PASSPHRASE, "Alice", 365)
-        assertEquals("Alice", alice.displayName)
-        val profile = readIdentityProfile(aliceFile)
-        val entries = java.util.zip.ZipFile(aliceFile).use { z -> z.entries().toList().map { it.name }.toSet() }
-        assertEquals(setOf(KEYS_FILE, PROFILE_FILE, PROFILE_TAG_FILE, KDF_FILE), entries)
-        assertEquals("mail.test", profile.serverId)
-        assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(aliceFile.toPath())))
-        assertEquals(alice.userId, profile.userId)
-        assertEquals(server, profile.server)
-        val now = nowSeconds()
-        validateUserCertificate(profile.certSig.hexToByteArray(), Kind.USER_SIG, profile.caRoot.hexToByteArray(), now)
-        assertEquals(profile.caRoot, File(root, "ca/$CA_ROOT_FILE").readBytes().toHexString())
-        validateUserCertificate(profile.certEnc.hexToByteArray(), Kind.USER_ENC, profile.caRoot.hexToByteArray(), now)
-        assertEquals(alice.userId, certificateInfo(profile.certSig.hexToByteArray()).userId?.let { ua.messenger.protocol.userIdText(it) })
+        // a user in the register, as issuance (5.3.7) records one; its serials go on the CRL
+        val alice = IssuedUser(
+            userId = "a".repeat(52), displayName = "Alice", serialSig = "01", serialEnc = "02",
+            notAfter = nowSeconds().toLong() + 86_400, token = null,
+        )
+        ca.state.issued.add(alice)
 
         val crl = ca.revokeUsers(listOf(alice.userId), RevocationReason.KEY_COMPROMISE)
         assertTrue(crl.size > 100)
@@ -65,9 +51,7 @@ class CaServiceTest {
         assertEquals(1L, ca.state.crlNumber)
         assertTrue(ca.storedCrl()!!.contentEquals(crl), "the CRL is kept until it is uploaded")
         assertEquals(0L, ca.state.crlUploaded)
-        // a revoked user is not listed again, and no identity file is overwritten
-        assertFailsWith<IllegalStateException> { ca.uploadPair(aliceFile) }
-        assertFailsWith<IllegalArgumentException> { ca.enroll(aliceFile, PASSPHRASE, "Carol", 365) }
+        ca.state.save(File(root, "ca"))
 
         ca.backup(File(root, "backup"))
         assertFailsWith<IllegalArgumentException> { ca.backup(File(root, "backup")) }

@@ -3,68 +3,21 @@
 //! visibility through blobs, paging, expiry and cascade). The decisions built on them are covered
 //! by the API tests.
 
-use protocol::keys::backend::{KeyBackend, KeyUsage};
-use protocol::keys::soft::{MemoryStore as KeyStore, SoftBackend};
-use protocol::pki::cert::{self, Certificate, Kind, Request, TbsCertificate};
-use protocol::pki::registration::{Applicant, UserKeys};
-use server::store::{self, MessageRow, NewMessage, Store, UserRecord, T_DUP};
+mod common;
 
-const NOW: u64 = 1_800_000_000;
-
-struct Ca {
-    backend: SoftBackend,
-    key: protocol::KeyId,
-    cert: Certificate,
-}
-
-fn ca() -> Ca {
-    let mut backend = SoftBackend::new(Box::new(KeyStore::new())).unwrap();
-    let (key, point) = backend.generate(KeyUsage::Sign).unwrap();
-    let name = cert::ca_name("CA").unwrap();
-    let serial: [u8; 16] = uapkic::drbg::random_array().unwrap();
-    let cert = TbsCertificate::build(&Request {
-        kind: Kind::Ca,
-        serial: &serial,
-        issuer: &name,
-        subject: &name,
-        not_before: NOW - 1,
-        not_after: NOW + 1_000_000,
-        point: &point,
-        issuer_ski: &key,
-    })
-    .unwrap()
-    .issue(&mut backend, &key)
-    .unwrap();
-    Ca { backend, key, cert }
-}
+use common::{enroll, truncate, Ca, NOW};
+use protocol::pki::enrolment::user::UserKeys;
+use server::store::{self, serial, MessageRow, NewMessage, Store, UserRecord, T_DUP};
 
 fn user(ca: &mut Ca, name: &str) -> (UserKeys, UserRecord, [Vec<u8>; 2]) {
-    let mut b = SoftBackend::new(Box::new(KeyStore::new())).unwrap();
-    let keys = UserKeys::generate(&mut b).unwrap();
-    let applicant = Applicant {
-        subject: cert::UserSubject {
-            user_id: keys.user_id,
-            display_name: name.to_owned(),
-        },
-        pk_sig: keys.sig_point,
-        pk_enc: keys.enc_point,
+    let u = enroll(ca, name);
+    let serials = [serial(&u.cert_sig), serial(&u.cert_enc)];
+    let record = UserRecord {
+        cert_sig: u.cert_sig,
+        cert_enc: u.cert_enc,
+        display_name: name.to_owned(),
     };
-    let (cert_sig, cert_enc) = applicant
-        .issue(&mut ca.backend, &ca.cert, &ca.key, NOW - 1, NOW + 1_000_000)
-        .unwrap();
-    let serials = [
-        cert_sig.tbs_certificate.serial_number.as_bytes().to_vec(),
-        cert_enc.tbs_certificate.serial_number.as_bytes().to_vec(),
-    ];
-    (
-        keys,
-        UserRecord {
-            cert_sig,
-            cert_enc,
-            display_name: name.to_owned(),
-        },
-        serials,
-    )
+    (u.keys, record, serials)
 }
 
 fn message(id: u8, submitter: &UserKeys, recipients: &[&UserKeys], blobs: u8) -> NewMessage {
@@ -113,32 +66,20 @@ async fn upload(store: &Store, blob: &[u8; 16], caller: &UserKeys, data: &[u8]) 
 }
 
 async fn storage(store: &Store) {
-    let db = store.get_pool();
-    let mut ca = ca();
+    let db = store.pool();
+    let mut ca = common::new_ca("CA");
     let (alice, alice_rec, alice_serials) = user(&mut ca, "Alice");
     let (bob, bob_rec, bob_serials) = user(&mut ca, "Bob");
     let (carol, _, _) = user(&mut ca, "Carol");
 
     // directory: the key decides a second insert; a row reads back listed
     assert_eq!(store::get_user_row(db, &alice.user_id).await.unwrap(), None);
-    assert!(store::insert_user(
-        db,
-        &alice.user_id,
-        &alice_rec,
-        &alice_serials,
-        &alice_rec.cert_enc.ski().unwrap(),
-    )
-    .await
-    .unwrap());
-    assert!(!store::insert_user(
-        db,
-        &alice.user_id,
-        &bob_rec,
-        &bob_serials,
-        &bob_rec.cert_enc.ski().unwrap(),
-    )
-    .await
-    .unwrap());
+    assert!(store::insert_user(db, &alice.user_id, &alice_rec)
+        .await
+        .unwrap());
+    assert!(!store::insert_user(db, &alice.user_id, &bob_rec)
+        .await
+        .unwrap());
     assert_eq!(
         store::get_listed_user(db, &alice.user_id, NOW)
             .await
@@ -159,15 +100,9 @@ async fn storage(store: &Store) {
             .unwrap(),
         None
     );
-    assert!(store::insert_user(
-        db,
-        &bob.user_id,
-        &bob_rec,
-        &bob_serials,
-        &bob_rec.cert_enc.ski().unwrap(),
-    )
-    .await
-    .unwrap());
+    assert!(store::insert_user(db, &bob.user_id, &bob_rec)
+        .await
+        .unwrap());
 
     // nonces: taken once
     store::insert_nonce(db, &[1u8; 32], &alice.user_id, NOW)
@@ -339,32 +274,15 @@ async fn storage(store: &Store) {
             .unwrap()
             .revoked
     );
-    assert!(!store::insert_user(
-        db,
-        &bob.user_id,
-        &bob_rec,
-        &bob_serials,
-        &bob_rec.cert_enc.ski().unwrap(),
-    )
-    .await
-    .unwrap());
+    assert!(!store::insert_user(db, &bob.user_id, &bob_rec)
+        .await
+        .unwrap());
     assert!(
         store::is_serial_revoked(db, &[alice_serials[0].clone(), bob_serials[0].clone()])
             .await
             .unwrap()
     );
     assert!(!store::is_serial_revoked(db, &alice_serials).await.unwrap());
-}
-
-/// Empties every table of the disposable test database.
-async fn truncate(store: &Store) {
-    sqlx::query(
-        "TRUNCATE users, revoked_serials, crls, nonces, messages, message_recipients, \
-         message_blobs",
-    )
-    .execute(store.get_pool())
-    .await
-    .unwrap();
 }
 
 #[tokio::test]
@@ -378,13 +296,73 @@ async fn statements_report_what_storage_did() {
     storage(&store).await;
     truncate(&store).await;
     visibility_order(&store).await;
+    truncate(&store).await;
+    enrolment_turns(&store).await;
+}
+
+/// The enrolment messages go in column order, once each, before `expires_at`; two concurrent
+/// writers of one step store exactly one message; a `UserID` is requested under one invitation.
+async fn enrolment_turns(store: &Store) {
+    use store::{set_message, NewInvite, Requested, SetOutcome, Step};
+    let db = store.pool();
+    let (a, b) = ([1u8; 16], [2u8; 16]);
+    for (id, fresh) in [(&a, true), (&a, false), (&b, true)] {
+        let new = NewInvite {
+            id,
+            invite: b"invite",
+            expires_at: NOW + 10,
+            display_name: "Alice",
+            validity_days: 1,
+            registered_at: NOW,
+        };
+        assert_eq!(store::insert_invite(db, &new).await.unwrap(), fresh);
+    }
+    let requested = Requested {
+        user_id: [3; 32],
+        ski_sig: [4; 32],
+        ski_enc: [5; 32],
+    };
+    let r = Some(&requested);
+
+    // out of turn
+    let out = set_message(db, &a, Step::Challenge, b"c", None, NOW).await;
+    assert_eq!(out.unwrap(), SetOutcome::NotStored);
+    // two writers of one step: one stores
+    let (one, two) = tokio::join!(
+        set_message(db, &a, Step::CertificationRequest, b"r1", r, NOW),
+        set_message(db, &a, Step::CertificationRequest, b"r2", r, NOW),
+    );
+    let stored = [one.unwrap(), two.unwrap()]
+        .iter()
+        .filter(|o| **o == SetOutcome::Stored)
+        .count();
+    assert_eq!(stored, 1);
+    // the same key pair under the other invitation
+    let other = set_message(db, &b, Step::CertificationRequest, b"r3", r, NOW).await;
+    assert_eq!(other.unwrap(), SetOutcome::UserIdTaken);
+    // expired
+    let late = set_message(db, &a, Step::Challenge, b"c", None, NOW + 10).await;
+    assert_eq!(late.unwrap(), SetOutcome::NotStored);
+    for step in [
+        Step::Challenge,
+        Step::DecryptedChallenge,
+        Step::Certificates,
+    ] {
+        let done = set_message(db, &a, step, b"m", None, NOW).await;
+        assert_eq!(done.unwrap(), SetOutcome::Stored);
+    }
+    let row = store::get_enrolment(db, &a).await.unwrap().unwrap();
+    assert_eq!(row.messages().count(), 4);
+    assert_eq!(row.message(Step::Certificates), Some(&b"m"[..]));
+    let rows = store::get_enrolments(db, &[a, b, [9; 16]]).await.unwrap();
+    assert_eq!(rows.len(), 2);
 }
 
 /// A message takes its cursor when it becomes visible: one submitted first but completed last is
 /// still listed after a recipient's cursor moved past a later message (server-api Submit message).
 async fn visibility_order(store: &Store) {
-    let db = store.get_pool();
-    let mut ca = ca();
+    let db = store.pool();
+    let mut ca = common::new_ca("CA");
     let (alice, _, _) = user(&mut ca, "Alice");
     let (bob, _, _) = user(&mut ca, "Bob");
     let with_blob = message(6, &alice, &[&bob], 1);

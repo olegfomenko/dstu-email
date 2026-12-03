@@ -26,6 +26,22 @@ impl SoftBackend {
         })
     }
 
+    /// Keeps an application secret under `name`, beside the keys but in its own namespace, so no
+    /// name can reach a key record.
+    pub fn put_secret(&mut self, name: &[u8], value: &[u8]) -> Result<()> {
+        self.store.save(&secret_id(name)?, value)
+    }
+
+    /// The application secret under `name`, if any.
+    pub fn secret(&self, name: &[u8]) -> Result<Option<Zeroizing<Vec<u8>>>> {
+        self.store.load(&secret_id(name)?)
+    }
+
+    /// Removes the application secret under `name`; an absent one is not an error.
+    pub fn delete_secret(&mut self, name: &[u8]) -> Result<()> {
+        self.store.delete(&secret_id(name)?)
+    }
+
     /// Loads the scalar of the key under `id`.
     fn load(&self, id: &KeyId) -> Result<Option<Zeroizing<PrivateKey>>> {
         let Some(record) = self.store.load(id)? else {
@@ -43,6 +59,11 @@ impl SoftBackend {
         self.load(id)?.ok_or(Error::UnknownKey)
     }
 
+    /// The compressed public point of the scalar `d`.
+    fn point_of(&self, d: &PrivateKey) -> Result<CompressedPoint> {
+        Ok(self.curve.compress(&self.curve.public_key(d)?)?)
+    }
+
     /// Cofactor DH with `peer`, then the KDF of 5.9 over the `SharedInfo` of `ukm`.
     fn kek(
         &self,
@@ -56,20 +77,25 @@ impl SoftBackend {
     }
 }
 
+/// The store id of an application secret: `s:` and the Kupyna-256 hash of the name, 34 bytes, so
+/// that it can never be a key record's id, the bare 32-byte SKI, in either direction.
+fn secret_id(name: &[u8]) -> Result<Vec<u8>> {
+    let mut id = b"s:".to_vec();
+    id.extend_from_slice(&uapkic::hash::kupyna256(name)?);
+    Ok(id)
+}
+
 impl KeyBackend for SoftBackend {
     fn generate(&mut self, _usage: KeyUsage) -> Result<(KeyId, CompressedPoint)> {
         let d = Zeroizing::new(self.curve.generate_private_key()?);
-        let point = self.curve.compress(&self.curve.public_key(&d)?)?;
+        let point = self.point_of(&d)?;
         let id = key_id(&point)?;
         self.store.save(&id, d.as_slice())?;
         Ok((id, point))
     }
 
     fn public_point(&self, id: &KeyId) -> Result<Option<CompressedPoint>> {
-        match self.load(id)? {
-            None => Ok(None),
-            Some(d) => Ok(Some(self.curve.compress(&self.curve.public_key(&d)?)?)),
-        }
+        self.load(id)?.map(|d| self.point_of(&d)).transpose()
     }
 
     fn delete(&mut self, id: &KeyId) -> Result<()> {
@@ -88,7 +114,7 @@ impl KeyBackend for SoftBackend {
         cek: &CEK,
     ) -> Result<(CompressedPoint, Vec<WrappedCEK>)> {
         let e = Zeroizing::new(self.curve.generate_private_key()?);
-        let originator = self.curve.compress(&self.curve.public_key(&e)?)?;
+        let originator = self.point_of(&e)?;
         let mut wrapped = Vec::with_capacity(recipients.len());
         for peer in recipients {
             let kek = self.kek(&e, peer, ukm)?;

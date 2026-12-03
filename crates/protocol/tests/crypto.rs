@@ -349,3 +349,20 @@ fn file_store_opens_empty_when_the_file_is_missing_and_rejects_foreign_files() {
     ));
     let _ = std::fs::remove_file(&path);
 }
+
+#[test]
+fn application_secrets_live_beside_the_keys_in_their_own_namespace() {
+    let mut b = SoftBackend::new(Box::new(MemoryStore::new())).unwrap();
+    let (key, point) = b.generate(KeyUsage::Sign).unwrap();
+    // a secret named like the key does not touch it
+    b.put_secret(&key, &[1, 2, 3]).unwrap();
+    assert_eq!(b.public_point(&key).unwrap(), Some(point));
+    assert_eq!(
+        b.secret(&key).unwrap().as_deref().map(|v| v.as_slice()),
+        Some(&[1u8, 2, 3][..])
+    );
+    b.delete_secret(&key).unwrap();
+    assert!(b.secret(&key).unwrap().is_none());
+    assert_eq!(b.public_point(&key).unwrap(), Some(point));
+    b.delete_secret(b"absent").unwrap();
+}

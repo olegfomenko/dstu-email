@@ -2,17 +2,21 @@
 //! names follow the module; constructors take the protocol's fixed-size identifiers, and `check`
 //! functions enforce the field rules the document lists under *Failures* that need no server state.
 
-use std::collections::HashSet;
-
 use der::asn1::{GeneralizedTime, OctetString};
 use der::Sequence;
 pub use x509_cert::crl::CertificateList;
 
-use crate::auth::SessionToken;
+use crate::asn1::{self, fixed, fixed_all};
+use crate::auth::{Challenge, SessionToken};
+use crate::cms::ContentInfo;
 pub use crate::cms::EnvelopedData;
-use crate::keys::{self, BlobId, MessageId, UserId};
+use crate::keys::{BlobId, MessageId, UserId};
+use crate::message::outer::CheckedHeader;
 pub use crate::message::outer::OuterEnvelope;
+use crate::pki::algs;
 use crate::pki::cert::Certificate;
+use crate::pki::enrolment::EnrolmentId;
+pub use crate::pki::enrolment::Invite;
 use crate::time::UnixSeconds;
 
 use super::error::{Error, Result};
@@ -34,11 +38,6 @@ fn rule(cond: bool, what: &'static str) -> Result<()> {
     }
 }
 
-fn no_repeats(ids: &[OctetString], what: &'static str) -> Result<()> {
-    let mut seen = HashSet::with_capacity(ids.len());
-    rule(ids.iter().all(|id| seen.insert(id.as_bytes())), what)
-}
-
 // ---- Get challenge ----
 
 #[derive(Clone, Debug, Eq, PartialEq, Sequence)]
@@ -53,7 +52,7 @@ impl GetChallengeRequest {
         })
     }
     pub fn user_id(&self) -> Result<UserId> {
-        Ok(keys::fixed(&self.user_id, "userId length")?)
+        Ok(fixed(&self.user_id, "userId length")?)
     }
 }
 
@@ -73,10 +72,10 @@ impl GetChallengeResponse {
         })
     }
     /// The challenge the client answers (5.5).
-    pub fn challenge(&self) -> Result<crate::auth::Challenge> {
-        Ok(crate::auth::Challenge {
+    pub fn challenge(&self) -> Result<Challenge> {
+        Ok(Challenge {
             server_id: self.server_id.clone(),
-            nonce: keys::fixed(&self.nonce, "nonce length")?,
+            nonce: fixed(&self.nonce, "nonce length")?,
             issued_at: crate::time::from_generalized(&self.issued_at),
         })
     }
@@ -98,10 +97,10 @@ impl AuthenticateRequest {
         })
     }
     pub fn nonce(&self) -> Result<[u8; 32]> {
-        Ok(keys::fixed(&self.nonce, "nonce length")?)
+        Ok(fixed(&self.nonce, "nonce length")?)
     }
     pub fn signature(&self) -> Result<[u8; 64]> {
-        Ok(keys::fixed(&self.signature, "signature length")?)
+        Ok(fixed(&self.signature, "signature length")?)
     }
 }
 
@@ -130,7 +129,7 @@ pub struct LookupCertificatesRequest {
 impl LookupCertificatesRequest {
     pub fn new(user_ids: &[UserId]) -> Result<Self> {
         let r = LookupCertificatesRequest {
-            user_ids: user_ids.iter().map(|u| octets(u)).collect::<Result<_>>()?,
+            user_ids: asn1::octets(user_ids)?,
         };
         r.check()?;
         Ok(r)
@@ -141,12 +140,8 @@ impl LookupCertificatesRequest {
             (1..=super::MAX_RECIPIENTS).contains(&self.user_ids.len()),
             "userIds count",
         )?;
-        no_repeats(&self.user_ids, "userIds repeated")?;
-        Ok(self
-            .user_ids
-            .iter()
-            .map(|u| keys::fixed(u, "userId length"))
-            .collect::<crate::Result<_>>()?)
+        rule(asn1::distinct(&self.user_ids), "userIds repeated")?;
+        Ok(fixed_all(&self.user_ids, "userId length")?)
     }
 }
 
@@ -170,12 +165,10 @@ pub type SubmitMessageRequest = OuterEnvelope;
 /// `suiteId`, the content type, one well-formed `EnvelopedData` of a `SignedData` (check 1 of
 /// 5.8.1), `recipients` (1 to 64, no repeats) and `blobIds` (at most 32, no repeats). Returns the
 /// decoded envelope with the header values.
-pub fn check_submit_message(
-    envelope: &OuterEnvelope,
-) -> Result<(crate::message::outer::Checked, EnvelopedData)> {
+pub fn check_submit_message(envelope: &OuterEnvelope) -> Result<(CheckedHeader, EnvelopedData)> {
     let checked = envelope.header.check()?;
     let enveloped = envelope.enveloped_data()?;
-    enveloped.check(crate::pki::algs::ID_SIGNED_DATA)?;
+    enveloped.check(algs::ID_SIGNED_DATA)?;
     rule(
         checked.recipients.len() <= super::MAX_RECIPIENTS,
         "recipients count",
@@ -184,8 +177,8 @@ pub fn check_submit_message(
         checked.blob_ids.len() <= super::MAX_BLOB_IDS,
         "blobIds count",
     )?;
-    no_repeats(&envelope.header.recipients, "recipients repeated")?;
-    no_repeats(&envelope.header.blob_ids, "blobIds repeated")?;
+    rule(asn1::distinct(&checked.recipients), "recipients repeated")?;
+    rule(asn1::distinct(&checked.blob_ids), "blobIds repeated")?;
     Ok((checked, enveloped))
 }
 
@@ -277,7 +270,7 @@ impl FetchMessageRequest {
         })
     }
     pub fn message_id(&self) -> Result<MessageId> {
-        Ok(keys::fixed(&self.message_id, "messageId length")?)
+        Ok(fixed(&self.message_id, "messageId length")?)
     }
 }
 
@@ -295,8 +288,84 @@ impl FetchBlobRequest {
         })
     }
     pub fn blob_id(&self) -> Result<BlobId> {
-        Ok(keys::fixed(&self.blob_id, "blobId length")?)
+        Ok(fixed(&self.blob_id, "blobId length")?)
     }
+}
+
+// ---- Enrolment (protocol 5.3) ----
+
+pub type RegisterInviteRequest = Invite;
+pub type RegisterInviteResponse = EnrolmentAck;
+
+/// The body of the four operations that store a CMC message: *Submit certification requests*,
+/// *Submit decrypted challenge*, *CA answer certification requests*, *CA answer decrypted
+/// challenge*.
+#[derive(Clone, Debug, Eq, PartialEq, Sequence)]
+pub struct EnrolmentMessage {
+    pub enrolment_id: OctetString,
+    pub message: ContentInfo,
+}
+
+impl EnrolmentMessage {
+    pub fn new(id: &EnrolmentId, message: ContentInfo) -> Result<Self> {
+        Ok(EnrolmentMessage {
+            enrolment_id: octets(id)?,
+            message,
+        })
+    }
+
+    pub fn enrolment_id(&self) -> Result<EnrolmentId> {
+        Ok(fixed(&self.enrolment_id, "enrolmentId length")?)
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Sequence)]
+pub struct EnrolmentAck {
+    pub enrolment_id: OctetString,
+}
+
+impl EnrolmentAck {
+    pub fn new(id: &EnrolmentId) -> Result<Self> {
+        Ok(EnrolmentAck {
+            enrolment_id: octets(id)?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Sequence)]
+pub struct FetchEnrolmentsRequest {
+    pub enrolment_ids: Vec<OctetString>,
+}
+
+impl FetchEnrolmentsRequest {
+    pub fn new(ids: &[EnrolmentId]) -> Result<Self> {
+        Ok(FetchEnrolmentsRequest {
+            enrolment_ids: asn1::octets(ids)?,
+        })
+    }
+
+    /// 1 to 100 IDs of 16 bytes, no repeats.
+    pub fn check(&self) -> Result<Vec<EnrolmentId>> {
+        let n = self.enrolment_ids.len();
+        rule(
+            (1..=super::MAX_FETCH_ENROLMENTS).contains(&n),
+            "enrolmentIds count",
+        )?;
+        rule(asn1::distinct(&self.enrolment_ids), "enrolmentIds repeated")?;
+        Ok(fixed_all(&self.enrolment_ids, "enrolmentId length")?)
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Sequence)]
+pub struct FetchEnrolmentsResponse {
+    pub found: Vec<Enrolment>,
+}
+
+/// An enrolment as stored: the invitation and the CMC messages so far, in order.
+#[derive(Clone, Debug, Eq, PartialEq, Sequence)]
+pub struct Enrolment {
+    pub invite: Invite,
+    pub messages: Vec<ContentInfo>,
 }
 
 // ---- CA uploads ----
@@ -328,7 +397,7 @@ impl UploadCrlResponse {
     pub fn new(crl_number: u64, removed: &[UserId]) -> Result<Self> {
         Ok(UploadCrlResponse {
             crl_number,
-            removed: removed.iter().map(|u| octets(u)).collect::<Result<_>>()?,
+            removed: asn1::octets(removed)?,
         })
     }
 }

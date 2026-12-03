@@ -1,24 +1,26 @@
-//! The PKCS #10 certificate request of 5.3.2 step 1: the CA builds `CertificationRequestInfo` with
-//! the user's subject and the SPKI of `SK_sig`, the user's token signs
-//! `H(DER(CertificationRequestInfo))`, and the CA verifies the request before issuing `Cert_sig`.
-//! The profile's own type: version v1 and an empty attribute set are the only values allowed.
+//! The PKCS #10 certificate request of 5.3.4 (`tcr`): `CertificationRequestInfo` with the user's
+//! subject, the SPKI of `SK_sig` and an `extensionRequest` with its SKI, signed by `SK_sig` over
+//! `H(DER(CertificationRequestInfo))`; the CA verifies it before issuing `Cert_sig`. The profile's
+//! own type: version v1 and that one attribute are the only values allowed.
 
-use crate::keys::backend::KeyBackend;
-use crate::keys::point;
-use crate::KeyId;
 use der::asn1::{BitString, SetOfVec};
-use der::{Encode, Sequence};
+use der::Sequence;
 use spki::{
     AlgorithmIdentifierOwned as AlgorithmIdentifier,
     SubjectPublicKeyInfoOwned as SubjectPublicKeyInfo,
 };
 use uapkic::dstu4145::{CompressedPoint, Curve257};
 use x509_cert::attr::Attribute;
+use x509_cert::ext::Extensions;
 use x509_cert::name::Name;
 
+use crate::cms::signed;
 use crate::error::{require, Result};
+use crate::keys::backend::KeyBackend;
+use crate::keys::{self, point};
 use crate::pki::cert::{self, UserSubject};
-use crate::{keys, pki::algs, pki::sig};
+use crate::pki::{algs, sig};
+use crate::KeyId;
 
 /// PKCS #10 `version` for `CertificationRequestInfo`: v1 is the integer 0.
 pub const VERSION: u8 = 0;
@@ -40,10 +42,10 @@ pub struct CertificationRequestInfo {
 }
 
 impl CertificationRequest {
-    /// `CertificationRequestInfo { v1, UID=<UserID of point>, CN=<display name>, SPKI(point), no
-    /// attributes }`, signed with the key under `sig_key`, which must be the private key of
-    /// `point`. The signature is carried as in X.509: a BIT STRING over the OCTET STRING of the 64
-    /// bytes.
+    /// `CertificationRequestInfo { v1, UID=<UserID of point>, CN=<display name>, SPKI(point),
+    /// extensionRequest { subjectKeyIdentifier } }`, signed with the key under `sig_key`, which
+    /// must be the private key of `point`. The signature is carried as in X.509: a BIT STRING over
+    /// the OCTET STRING of the 64 bytes.
     pub fn build(
         backend: &mut dyn KeyBackend,
         sig_key: &KeyId,
@@ -56,39 +58,43 @@ impl CertificationRequest {
             version: VERSION,
             subject: cert::user_name(&user_id, display_name)?,
             subject_pk_info,
-            attributes: SetOfVec::new(),
+            attributes: ski_request(point)?,
         };
-        let signature = sig::sign(backend, sig_key, &info.to_der()?)?;
+        let signature = sig::sign_bit_string(backend, sig_key, &info)?;
         Ok(CertificationRequest {
             info,
             signature_algorithm: algs::signature(),
-            signature: sig::to_bit_string(&signature)?,
+            signature,
         })
     }
 
     /// Version v1, the SPKI of the profile with a valid point (5.11), the subject of 4.2 whose UID
-    /// is the UserID of that SPKI (4.4), no attributes, and the signature by the enclosed key.
+    /// is the UserID of that SPKI (4.4), exactly the `extensionRequest` of its SKI, and the
+    /// signature by the enclosed key. A failed signature is [`crate::Error::Signature`].
     pub fn verify(&self, curve: &mut Curve257) -> Result<(UserSubject, CompressedPoint)> {
         let info = &self.info;
         require(info.version == VERSION, "CertificationRequest version")?;
+        let point = keys::point_from_spki(&info.subject_pk_info)?;
         require(
-            info.attributes.is_empty(),
+            info.attributes == ski_request(&point)?,
             "CertificationRequest attributes",
         )?;
-        algs::expect(
-            &self.signature_algorithm,
-            &algs::signature(),
-            "CertificationRequest algorithm",
-        )?;
-        let point = keys::point_from_spki(&info.subject_pk_info)?;
+        algs::expect_signature(&self.signature_algorithm, "CertificationRequest algorithm")?;
         point::validate(curve, &point)?;
         let subject = cert::user_subject(&info.subject)?;
         require(
             subject.user_id == keys::user_id(&info.subject_pk_info)?,
             "CertificationRequest subject UID",
         )?;
-        let signature = sig::from_bit_string(&self.signature)?;
-        sig::verify(curve, &point, &info.to_der()?, &signature)?;
+        sig::verify_bit_string(curve, &point, info, &self.signature)?;
         Ok((subject, point))
     }
+}
+
+/// The attribute set of the request: one `extensionRequest` whose one value is `Extensions` with
+/// the SKI of `point` (5.3.4).
+fn ski_request(point: &CompressedPoint) -> Result<SetOfVec<Attribute>> {
+    let extensions: Extensions = vec![cert::ski_extension(point)?];
+    let request = signed::attribute(algs::EXTENSION_REQUEST, &extensions)?;
+    Ok(SetOfVec::try_from(vec![request])?)
 }

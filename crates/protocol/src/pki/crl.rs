@@ -1,21 +1,21 @@
 //! The CRL profile of 5.4: building `TBSCertList`, signing it with the CA key, and checking a
 //! received CRL against the pinned CA.
 
-use crate::keys::backend::KeyBackend;
-use crate::KeyId;
 use const_oid::AssociatedOid;
-use der::asn1::{OctetString, Uint};
-use der::Encode;
+use der::asn1::Uint;
 use uapkic::dstu4145::Curve257;
 use x509_cert::certificate::Version;
 use x509_cert::crl::{CertificateList, RevokedCert, TbsCertList};
 use x509_cert::ext::pkix::{AuthorityKeyIdentifier, CrlNumber, CrlReason};
+use x509_cert::ext::Extensions;
 use x509_cert::serial_number::SerialNumber;
 
 use crate::error::{require, Error, Result};
-use crate::pki::cert::Certificate;
-use crate::time::UnixSeconds;
-use crate::{pki::algs, pki::ext, pki::sig};
+use crate::keys::backend::KeyBackend;
+use crate::pki::cert::{self, Certificate};
+use crate::pki::{algs, ext, sig};
+use crate::time::{self, UnixSeconds};
+use crate::KeyId;
 
 /// One revoked certificate: serial number, revocation time, reason.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,7 +47,7 @@ pub fn build(
         .map(|r| {
             Ok(RevokedCert {
                 serial_number: SerialNumber::new(&r.serial)?,
-                revocation_date: crate::time::x509(r.revoked_at)?,
+                revocation_date: time::x509(r.revoked_at)?,
                 crl_entry_extensions: Some(vec![ext::make(false, &r.reason)?]),
             })
         })
@@ -56,23 +56,12 @@ pub fn build(
         version: Version::V2,
         signature: algs::signature(),
         issuer: ca.tbs_certificate.subject.clone(),
-        this_update: crate::time::x509(this_update)?,
+        this_update: time::x509(this_update)?,
         next_update: None,
-        revoked_certificates: if entries.is_empty() {
-            None
-        } else {
-            Some(entries)
-        },
+        revoked_certificates: (!entries.is_empty()).then_some(entries),
         crl_extensions: Some(vec![
             ext::make(false, &CrlNumber(Uint::new(&number.to_be_bytes())?))?,
-            ext::make(
-                false,
-                &AuthorityKeyIdentifier {
-                    key_identifier: Some(OctetString::new(ca.ski()?.as_slice())?),
-                    authority_cert_issuer: None,
-                    authority_cert_serial_number: None,
-                },
-            )?,
+            cert::aki_extension(&ca.ski()?)?,
         ]),
     })
 }
@@ -83,11 +72,11 @@ pub fn issue(
     ca_key: &KeyId,
     tbs: TbsCertList,
 ) -> Result<CertificateList> {
-    let signature = sig::sign(backend, ca_key, &tbs.to_der()?)?;
+    let signature = sig::sign_bit_string(backend, ca_key, &tbs)?;
     Ok(CertificateList {
         tbs_cert_list: tbs,
         signature_algorithm: algs::signature(),
-        signature: sig::to_bit_string(&signature)?,
+        signature,
     })
 }
 
@@ -103,16 +92,12 @@ pub fn verify(
     ca.validate_ca(curve, now)?;
     let tbs = &crl.tbs_cert_list;
     require(tbs.version == Version::V2, "CRL version")?;
-    algs::expect(&tbs.signature, &algs::signature(), "tbsCertList.signature")?;
-    algs::expect(
-        &crl.signature_algorithm,
-        &algs::signature(),
-        "CRL signatureAlgorithm",
-    )?;
+    algs::expect_signature(&tbs.signature, "tbsCertList.signature")?;
+    algs::expect_signature(&crl.signature_algorithm, "CRL signatureAlgorithm")?;
     require(tbs.issuer == ca.tbs_certificate.subject, "CRL issuer")?;
     require(tbs.next_update.is_none(), "CRL nextUpdate")?;
     require(
-        crate::time::from_x509(&tbs.this_update) <= now.saturating_add(crate::time::SKEW_SECS),
+        time::from_x509(&tbs.this_update) <= now.saturating_add(time::SKEW_SECS),
         "CRL thisUpdate in the future",
     )?;
 
@@ -128,13 +113,8 @@ pub fn verify(
             (AuthorityKeyIdentifier::OID, false),
         ],
     )?;
-    let number = ext::get::<CrlNumber>(exts)?.0;
-    let b = number.as_bytes();
-    require(b.len() <= 8, "cRLNumber range")?;
-    let mut v = [0u8; 8];
-    v[8 - b.len()..].copy_from_slice(b);
-    let number = u64::from_be_bytes(v);
-    let aki = crate::pki::cert::authority_key_id_value(ext::get(exts)?)?;
+    let number = crl_number(exts)?;
+    let aki = cert::authority_key_id_value(ext::get(exts)?)?;
     require(aki == ca.ski()?, "CRL authorityKeyIdentifier")?;
 
     let revoked = tbs
@@ -150,17 +130,26 @@ pub fn verify(
             ext::criticality(exts, &[(CrlReason::OID, false)])?;
             Ok(Revoked {
                 serial: r.serial_number.as_bytes().to_vec(),
-                revoked_at: crate::time::from_x509(&r.revocation_date),
+                revoked_at: time::from_x509(&r.revocation_date),
                 reason: ext::get(exts)?,
             })
         })
         .collect::<Result<Vec<_>>>()?;
 
-    let signature = sig::from_bit_string(&crl.signature)?;
-    sig::verify(curve, &ca.point()?, &tbs.to_der()?, &signature)?;
+    sig::verify_bit_string(curve, &ca.point()?, tbs, &crl.signature)?;
     Ok(CrlInfo {
         number,
-        this_update: crate::time::from_x509(&tbs.this_update),
+        this_update: time::from_x509(&tbs.this_update),
         revoked,
     })
+}
+
+/// The `cRLNumber` extension as a `u64`; a larger number is refused.
+fn crl_number(exts: &Extensions) -> Result<u64> {
+    let number = ext::get::<CrlNumber>(exts)?.0;
+    let b = number.as_bytes();
+    require(b.len() <= 8, "cRLNumber range")?;
+    let mut v = [0u8; 8];
+    v[8 - b.len()..].copy_from_slice(b);
+    Ok(u64::from_be_bytes(v))
 }

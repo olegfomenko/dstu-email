@@ -1,7 +1,9 @@
 //! One test per failure line of `docs/server-api.md`, plus the successes, over the router without
-//! TLS: the channel binding is injected as the TLS layer would. The store is Postgres: the tests run
-//! only with `DATABASE_URL` set to a disposable database, one at a time, each starting from empty
-//! tables.
+//! TLS: the channel binding is injected as the TLS layer would. The store is Postgres: the tests
+//! run only with `DATABASE_URL` set to a disposable database, one at a time, each starting from
+//! empty tables.
+
+mod common;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -18,11 +20,10 @@ use protocol::keys::backend::{KeyBackend, KeyUsage};
 use protocol::keys::soft::{MemoryStore as KeyStore, SoftBackend};
 use protocol::message::outer::OuterEnvelope;
 use protocol::message::send::{self, Attachment, Draft, Lookup, Sender};
-use protocol::pki::cert::{self, Certificate, Kind, Request as CertRequest, TbsCertificate};
 use protocol::pki::crl;
-use protocol::pki::registration::{Applicant, UserKeys};
+use protocol::pki::enrolment::ca::Applicant;
+use protocol::pki::enrolment::user::UserKeys;
 use protocol::time;
-use protocol::KeyId;
 use server::http::ChannelBinding;
 use server::{router, AppState, Clock, Store};
 use tokio::sync::{Mutex, MutexGuard};
@@ -31,8 +32,8 @@ use uapkic::dstu4145::Curve257;
 use x509_cert::ext::pkix::CrlReason;
 use zeroize::Zeroizing;
 
-const NOW: u64 = 1_800_000_000;
-const TWO_YEARS: u64 = 2 * 365 * 24 * 3600;
+use common::{enroll, new_ca, truncate, Ca, User, NOW, TWO_YEARS};
+
 const CB: [u8; 32] = [7u8; 32];
 const T_SESSION: u64 = 3600;
 
@@ -40,68 +41,6 @@ struct FixedClock(Arc<AtomicU64>);
 impl Clock for FixedClock {
     fn now(&self) -> u64 {
         self.0.load(Ordering::SeqCst)
-    }
-}
-
-struct Ca {
-    backend: SoftBackend,
-    key: KeyId,
-    cert: Certificate,
-}
-
-fn new_ca(name: &str) -> Ca {
-    let mut backend = SoftBackend::new(Box::new(KeyStore::new())).unwrap();
-    let (key, point) = backend.generate(KeyUsage::Sign).unwrap();
-    let subject = cert::ca_name(name).unwrap();
-    let serial: [u8; 16] = uapkic::drbg::random_array().unwrap();
-    let cert = TbsCertificate::build(&CertRequest {
-        kind: Kind::Ca,
-        serial: &serial,
-        issuer: &subject,
-        subject: &subject,
-        not_before: NOW - 3600,
-        not_after: NOW + 5 * TWO_YEARS,
-        point: &point,
-        issuer_ski: &key,
-    })
-    .unwrap()
-    .issue(&mut backend, &key)
-    .unwrap();
-    Ca { backend, key, cert }
-}
-
-struct User {
-    backend: SoftBackend,
-    keys: UserKeys,
-    cert_sig: Certificate,
-    cert_enc: Certificate,
-}
-
-fn enroll(ca: &mut Ca, name: &str) -> User {
-    let mut backend = SoftBackend::new(Box::new(KeyStore::new())).unwrap();
-    let keys = UserKeys::generate(&mut backend).unwrap();
-    let applicant = Applicant {
-        subject: protocol::pki::cert::UserSubject {
-            user_id: keys.user_id,
-            display_name: name.to_owned(),
-        },
-        pk_sig: keys.sig_point,
-        pk_enc: keys.enc_point,
-    };
-    let (cert_sig, cert_enc) = applicant
-        .issue(
-            &mut ca.backend,
-            &ca.cert,
-            &ca.key,
-            NOW - 60,
-            NOW + TWO_YEARS,
-        )
-        .unwrap();
-    User {
-        backend,
-        keys,
-        cert_sig,
-        cert_enc,
     }
 }
 
@@ -115,17 +54,6 @@ struct App {
 }
 
 static DB: Mutex<()> = Mutex::const_new(());
-
-/// Empties every table of the disposable test database.
-async fn truncate(store: &Store) {
-    sqlx::query(
-        "TRUNCATE users, revoked_serials, crls, nonces, messages, message_recipients, \
-         message_blobs",
-    )
-    .execute(store.get_pool())
-    .await
-    .unwrap();
-}
 
 /// A server over an emptied database, or `None` when no database is configured.
 async fn app() -> Option<App> {
@@ -243,7 +171,7 @@ impl App {
             cert_sig: u.cert_sig.clone(),
             cert_enc: u.cert_enc.clone(),
         };
-        self.post("/v1/ca/certificates", &pair, None).await
+        self.post("/v1/certificates", &pair, None).await
     }
 
     /// Enrolls at the CA and lists at the server.
@@ -316,6 +244,51 @@ impl App {
 
     fn set_now(&self, t: u64) {
         self.clock.store(t, Ordering::SeqCst);
+    }
+
+    /// Registers and logs in; the user and the bearer header value.
+    async fn signed_in(&mut self, name: &str) -> (User, String) {
+        let mut u = self.register(name).await;
+        let token = self.login(&mut u).await;
+        (u, token)
+    }
+
+    /// Alice's message to Bob with one blob, submitted and the blob not uploaded; both bearers.
+    async fn submitted_with_blob(&mut self) -> (send::Outgoing, String, String) {
+        let (mut alice, token_a) = self.signed_in("Alice").await;
+        let (bob, token_b) = self.signed_in("Bob").await;
+        let files = [Attachment {
+            name: "a",
+            media_type: "text/plain",
+            data: b"hello",
+        }];
+        let out = self.compose(&mut alice, &[&bob], &files);
+        self.submit(&out.envelope, &token_a)
+            .await
+            .ok::<SubmitMessageResponse>();
+        (out, token_a, token_b)
+    }
+
+    async fn put_blob(&self, blob_id: &[u8; 16], data: Vec<u8>, bearer: &str) -> Reply {
+        let path = protocol::api::Endpoint::upload_blob_path(blob_id);
+        let media_type = Some(protocol::api::BLOB_MEDIA_TYPE);
+        self.call(Method::PUT, &path, media_type, data, Some(bearer))
+            .await
+    }
+
+    async fn list(&self, cursor: u64, bearer: &str) -> Reply {
+        let req = ListMessagesRequest { cursor };
+        self.post("/v1/messages/list", &req, Some(bearer)).await
+    }
+
+    async fn fetch_message(&self, id: &[u8; 16], bearer: &str) -> Reply {
+        let req = FetchMessageRequest::new(id).unwrap();
+        self.post("/v1/messages/fetch", &req, Some(bearer)).await
+    }
+
+    async fn fetch_blob(&self, id: &[u8; 16], bearer: &str) -> Reply {
+        let req = FetchBlobRequest::new(id).unwrap();
+        self.post("/v1/blobs/fetch", &req, Some(bearer)).await
     }
 }
 
@@ -419,11 +392,9 @@ async fn session_token_missing_forged_or_expired_is_401_session_invalid() {
     .expect(401, ApiErrorReason::SessionInvalid);
     // a genuine token, expired
     let token = app.login(&mut alice).await;
-    app.post("/v1/messages/list", &req, Some(&token))
-        .await
-        .ok::<ListMessagesResponse>();
+    app.list(0, &token).await.ok::<ListMessagesResponse>();
     app.set_now(NOW + T_SESSION);
-    app.post("/v1/messages/list", &req, Some(&token))
+    app.list(0, &token)
         .await
         .expect(401, ApiErrorReason::SessionInvalid);
     assert_eq!(*app.k_session, [3u8; 32]);
@@ -636,13 +607,7 @@ async fn auth_success_returns_a_working_token_and_the_server_time() {
         alice.keys.user_id
     );
     let token = protocol::api::header_value(&a.session_token).unwrap();
-    app.post(
-        "/v1/messages/list",
-        &ListMessagesRequest { cursor: 0 },
-        Some(&token),
-    )
-    .await
-    .ok::<ListMessagesResponse>();
+    app.list(0, &token).await.ok::<ListMessagesResponse>();
 }
 
 // ---- Lookup certificates ----
@@ -652,9 +617,8 @@ async fn lookup_with_repeated_ids_is_400_rejected_and_returns_only_listed_users(
     let Some(mut app) = app().await else {
         return;
     };
-    let mut alice = app.register("Alice").await;
+    let (_, token) = app.signed_in("Alice").await;
     let bob = app.register("Bob").await;
-    let token = app.login(&mut alice).await;
     let repeated = LookupCertificatesRequest {
         user_ids: vec![
             der::asn1::OctetString::new(bob.keys.user_id).unwrap(),
@@ -684,9 +648,8 @@ async fn submit_with_bad_header_fields_is_400_rejected() {
     let Some(mut app) = app().await else {
         return;
     };
-    let mut alice = app.register("Alice").await;
+    let (mut alice, token) = app.signed_in("Alice").await;
     let bob = app.register("Bob").await;
-    let token = app.login(&mut alice).await;
     let env = app.compose(&mut alice, &[&bob], &[]).envelope;
 
     let mut bad = env.clone();
@@ -742,10 +705,8 @@ async fn submit_of_a_taken_message_id_is_409_duplicate_unless_the_same_retry() {
     let Some(mut app) = app().await else {
         return;
     };
-    let mut alice = app.register("Alice").await;
-    let mut bob = app.register("Bob").await;
-    let token_a = app.login(&mut alice).await;
-    let token_b = app.login(&mut bob).await;
+    let (mut alice, token_a) = app.signed_in("Alice").await;
+    let (bob, token_b) = app.signed_in("Bob").await;
     let env = app.compose(&mut alice, &[&bob], &[]).envelope;
     let first: SubmitMessageResponse = app.submit(&env, &token_a).await.ok();
     assert_eq!(first.message_id.as_bytes(), message_id(&env));
@@ -761,7 +722,8 @@ async fn submit_of_a_taken_message_id_is_409_duplicate_unless_the_same_retry() {
     changed.header.recipients.pop();
     app.submit(&changed, &token_a)
         .await
-        .expect(409, ApiErrorReason::Duplicate); // after T_dup the id is free again, with no sweep having run
+        .expect(409, ApiErrorReason::Duplicate);
+    // after T_dup the id is free again, with no sweep having run
     app.set_now(NOW + server::store::T_DUP);
     let token_a = app.login(&mut alice).await;
     let fresh: SubmitMessageResponse = app.submit(&env, &token_a).await.ok();
@@ -775,9 +737,8 @@ async fn submit_by_a_non_recipient_is_403_not_recipient() {
         return;
     };
     let mut alice = app.register("Alice").await;
-    let mut bob = app.register("Bob").await;
+    let (_, token_b) = app.signed_in("Bob").await;
     let carol = app.register("Carol").await;
-    let token_b = app.login(&mut bob).await;
     let env = app.compose(&mut alice, &[&carol], &[]).envelope;
     app.submit(&env, &token_b)
         .await
@@ -789,10 +750,9 @@ async fn submit_whose_recipient_entries_do_not_match_recipients_is_400_rejected(
     let Some(mut app) = app().await else {
         return;
     };
-    let mut alice = app.register("Alice").await;
+    let (mut alice, token) = app.signed_in("Alice").await;
     let bob = app.register("Bob").await;
     let carol = app.register("Carol").await;
-    let token = app.login(&mut alice).await;
     // sealed for Alice and Bob
     let env = app.compose(&mut alice, &[&bob], &[]).envelope;
     // listed for Alice and Carol: every recipient is listed, Bob's entry names no listed recipient
@@ -819,9 +779,8 @@ async fn submit_to_an_unlisted_recipient_is_404_recipient_unknown_naming_them() 
     let Some(mut app) = app().await else {
         return;
     };
-    let mut alice = app.register("Alice").await;
+    let (mut alice, token) = app.signed_in("Alice").await;
     let dave = enroll(&mut app.ca, "Dave"); // enrolled, never uploaded
-    let token = app.login(&mut alice).await;
     let env = app.compose(&mut alice, &[&dave], &[]).envelope;
     let e = app
         .submit(&env, &token)
@@ -838,27 +797,20 @@ async fn upload_blob_with_bad_id_or_oversized_body_is_400_rejected() {
     let Some(mut app) = app().await else {
         return;
     };
-    let mut alice = app.register("Alice").await;
-    let token = app.login(&mut alice).await;
-    app.call(
-        Method::PUT,
-        "/v1/blobs/zz",
-        Some(protocol::api::BLOB_MEDIA_TYPE),
-        vec![1],
-        Some(&token),
-    )
-    .await
-    .expect(400, ApiErrorReason::Rejected);
-    let path = protocol::api::Endpoint::upload_blob_path(&[1u8; 16]);
-    app.call(
-        Method::PUT,
-        &path,
-        Some(protocol::api::BLOB_MEDIA_TYPE),
-        vec![0u8; protocol::api::MAX_BLOB + 1],
-        Some(&token),
-    )
-    .await
-    .expect(400, ApiErrorReason::Rejected);
+    let (_, token) = app.signed_in("Alice").await;
+    // not lowercase hex as sent, even when it decodes to some
+    for path in [
+        "/v1/blobs/zz".to_owned(),
+        format!("/v1/blobs/{}", "%61".repeat(32)),
+    ] {
+        let media_type = Some(protocol::api::BLOB_MEDIA_TYPE);
+        app.call(Method::PUT, &path, media_type, vec![1], Some(&token))
+            .await
+            .expect(400, ApiErrorReason::Rejected);
+    }
+    app.put_blob(&[1u8; 16], vec![0u8; protocol::api::MAX_BLOB + 1], &token)
+        .await
+        .expect(400, ApiErrorReason::Rejected);
 }
 
 #[tokio::test]
@@ -866,41 +818,17 @@ async fn upload_of_an_undeclared_or_foreign_blob_is_404_blob_unknown_naming_it()
     let Some(mut app) = app().await else {
         return;
     };
-    let mut alice = app.register("Alice").await;
-    let mut bob = app.register("Bob").await;
-    let token_a = app.login(&mut alice).await;
-    let token_b = app.login(&mut bob).await;
-    let files = [Attachment {
-        name: "a",
-        media_type: "text/plain",
-        data: b"hello",
-    }];
-    let out = app.compose(&mut alice, &[&bob], &files);
-    app.submit(&out.envelope, &token_a)
-        .await
-        .ok::<SubmitMessageResponse>();
+    let (out, token_a, token_b) = app.submitted_with_blob().await;
     let (blob_id, blob) = &out.blobs[0];
     // undeclared
     let e = app
-        .call(
-            Method::PUT,
-            &protocol::api::Endpoint::upload_blob_path(&[9u8; 16]),
-            Some(protocol::api::BLOB_MEDIA_TYPE),
-            blob.clone(),
-            Some(&token_a),
-        )
+        .put_blob(&[9u8; 16], blob.clone(), &token_a)
         .await
         .expect(404, ApiErrorReason::BlobUnknown);
     assert_eq!(e.blob_ids[0].as_bytes(), [9u8; 16]);
     // declared by Alice, uploaded by Bob
     let e = app
-        .call(
-            Method::PUT,
-            &protocol::api::Endpoint::upload_blob_path(blob_id),
-            Some(protocol::api::BLOB_MEDIA_TYPE),
-            blob.clone(),
-            Some(&token_b),
-        )
+        .put_blob(blob_id, blob.clone(), &token_b)
         .await
         .expect(404, ApiErrorReason::BlobUnknown);
     assert_eq!(e.blob_ids[0].as_bytes(), blob_id);
@@ -911,107 +839,39 @@ async fn blob_upload_makes_the_message_visible_and_a_different_reupload_is_409_d
     let Some(mut app) = app().await else {
         return;
     };
-    let mut alice = app.register("Alice").await;
-    let mut bob = app.register("Bob").await;
-    let token_a = app.login(&mut alice).await;
-    let token_b = app.login(&mut bob).await;
-    let files = [Attachment {
-        name: "a",
-        media_type: "text/plain",
-        data: b"hello",
-    }];
-    let out = app.compose(&mut alice, &[&bob], &files);
-    app.submit(&out.envelope, &token_a)
-        .await
-        .ok::<SubmitMessageResponse>();
+    let (out, token_a, token_b) = app.submitted_with_blob().await;
     let id = message_id(&out.envelope);
     let (blob_id, blob) = &out.blobs[0];
     // not visible yet
-    let list: ListMessagesResponse = app
-        .post(
-            "/v1/messages/list",
-            &ListMessagesRequest { cursor: 0 },
-            Some(&token_b),
-        )
-        .await
-        .ok();
+    let list: ListMessagesResponse = app.list(0, &token_b).await.ok();
     assert!(list.messages.is_empty());
-    app.post(
-        "/v1/messages/fetch",
-        &FetchMessageRequest::new(&id).unwrap(),
-        Some(&token_b),
-    )
-    .await
-    .expect(404, ApiErrorReason::NotFound);
-    app.post(
-        "/v1/blobs/fetch",
-        &FetchBlobRequest::new(blob_id).unwrap(),
-        Some(&token_b),
-    )
-    .await
-    .expect(404, ApiErrorReason::NotFound);
-    // upload
-    let path = protocol::api::Endpoint::upload_blob_path(blob_id);
-    let up: UploadBlobResponse = app
-        .call(
-            Method::PUT,
-            &path,
-            Some(protocol::api::BLOB_MEDIA_TYPE),
-            blob.clone(),
-            Some(&token_a),
-        )
+    app.fetch_message(&id, &token_b)
         .await
-        .ok();
+        .expect(404, ApiErrorReason::NotFound);
+    app.fetch_blob(blob_id, &token_b)
+        .await
+        .expect(404, ApiErrorReason::NotFound);
+    // upload
+    let up: UploadBlobResponse = app.put_blob(blob_id, blob.clone(), &token_a).await.ok();
     assert_eq!(up.size, blob.len() as u64);
     // the same bytes again are fine, different bytes are a duplicate
-    app.call(
-        Method::PUT,
-        &path,
-        Some(protocol::api::BLOB_MEDIA_TYPE),
-        blob.clone(),
-        Some(&token_a),
-    )
-    .await
-    .ok::<UploadBlobResponse>();
+    app.put_blob(blob_id, blob.clone(), &token_a)
+        .await
+        .ok::<UploadBlobResponse>();
     let mut other = blob.clone();
     other[0] ^= 1;
-    app.call(
-        Method::PUT,
-        &path,
-        Some(protocol::api::BLOB_MEDIA_TYPE),
-        other,
-        Some(&token_a),
-    )
-    .await
-    .expect(409, ApiErrorReason::Duplicate);
-    // now visible, fetchable, with the blob
-    let list: ListMessagesResponse = app
-        .post(
-            "/v1/messages/list",
-            &ListMessagesRequest { cursor: 0 },
-            Some(&token_b),
-        )
+    app.put_blob(blob_id, other, &token_a)
         .await
-        .ok();
+        .expect(409, ApiErrorReason::Duplicate);
+    // now visible, fetchable, with the blob
+    let list: ListMessagesResponse = app.list(0, &token_b).await.ok();
     assert_eq!(list.messages.len(), 1);
     assert_eq!(list.messages[0].message_id.as_bytes(), id);
     assert!(!list.more);
-    let fetched = app
-        .post(
-            "/v1/messages/fetch",
-            &FetchMessageRequest::new(&id).unwrap(),
-            Some(&token_b),
-        )
-        .await;
+    let fetched = app.fetch_message(&id, &token_b).await;
     assert_eq!(fetched.status, StatusCode::OK);
     assert_eq!(fetched.body.as_ref(), out.envelope.to_der().unwrap());
-    let got = app
-        .post(
-            "/v1/blobs/fetch",
-            &FetchBlobRequest::new(blob_id).unwrap(),
-            Some(&token_b),
-        )
-        .await;
+    let got = app.fetch_blob(blob_id, &token_b).await;
     assert_eq!(got.status, StatusCode::OK);
     assert_eq!(
         got.content_type.as_deref(),
@@ -1027,10 +887,8 @@ async fn list_pages_in_submission_order_with_the_cursor_and_more_flag() {
     let Some(mut app) = app().await else {
         return;
     };
-    let mut alice = app.register("Alice").await;
-    let mut bob = app.register("Bob").await;
-    let token_a = app.login(&mut alice).await;
-    let token_b = app.login(&mut bob).await;
+    let (mut alice, token_a) = app.signed_in("Alice").await;
+    let (bob, token_b) = app.signed_in("Bob").await;
     // one real envelope, re-labelled with fresh message ids: the server does not open the content
     let base = app.compose(&mut alice, &[&bob], &[]).envelope;
     let n = protocol::api::MAX_LIST_ENTRIES + 1;
@@ -1045,41 +903,16 @@ async fn list_pages_in_submission_order_with_the_cursor_and_more_flag() {
             .ok::<SubmitMessageResponse>();
         ids.push(id);
     }
-    let page: ListMessagesResponse = app
-        .post(
-            "/v1/messages/list",
-            &ListMessagesRequest { cursor: 0 },
-            Some(&token_b),
-        )
-        .await
-        .ok();
+    let page: ListMessagesResponse = app.list(0, &token_b).await.ok();
     assert_eq!(page.messages.len(), protocol::api::MAX_LIST_ENTRIES);
     assert!(page.more);
     assert_eq!(page.messages[0].message_id.as_bytes(), ids[0]);
-    let rest: ListMessagesResponse = app
-        .post(
-            "/v1/messages/list",
-            &ListMessagesRequest {
-                cursor: page.cursor,
-            },
-            Some(&token_b),
-        )
-        .await
-        .ok();
+    let rest: ListMessagesResponse = app.list(page.cursor, &token_b).await.ok();
     assert_eq!(rest.messages.len(), 1);
     assert_eq!(rest.messages[0].message_id.as_bytes(), ids[n - 1]);
     assert!(!rest.more);
     // Alice is a recipient too and sees the same
-    let mine: ListMessagesResponse = app
-        .post(
-            "/v1/messages/list",
-            &ListMessagesRequest {
-                cursor: rest.cursor,
-            },
-            Some(&token_a),
-        )
-        .await
-        .ok();
+    let mine: ListMessagesResponse = app.list(rest.cursor, &token_a).await.ok();
     assert!(mine.messages.is_empty());
 }
 
@@ -1088,37 +921,31 @@ async fn fetch_of_a_missing_expired_or_foreign_message_is_404_not_found() {
     let Some(mut app) = app().await else {
         return;
     };
-    let mut alice = app.register("Alice").await;
-    let mut bob = app.register("Bob").await;
-    let mut carol = app.register("Carol").await;
-    let token_a = app.login(&mut alice).await;
-    let token_b = app.login(&mut bob).await;
-    let token_c = app.login(&mut carol).await;
+    let (mut alice, token_a) = app.signed_in("Alice").await;
+    let (mut bob, token_b) = app.signed_in("Bob").await;
+    let (_, token_c) = app.signed_in("Carol").await;
     let env = app.compose(&mut alice, &[&bob], &[]).envelope;
     let id = message_id(&env);
-    let req = FetchMessageRequest::new(&id).unwrap();
     // does not exist yet
-    app.post("/v1/messages/fetch", &req, Some(&token_b))
+    app.fetch_message(&id, &token_b)
         .await
         .expect(404, ApiErrorReason::NotFound);
     app.submit(&env, &token_a)
         .await
         .ok::<SubmitMessageResponse>();
     // not a recipient
-    app.post("/v1/messages/fetch", &req, Some(&token_c))
+    app.fetch_message(&id, &token_c)
         .await
         .expect(404, ApiErrorReason::NotFound);
     // a recipient
     assert_eq!(
-        app.post("/v1/messages/fetch", &req, Some(&token_b))
-            .await
-            .status,
+        app.fetch_message(&id, &token_b).await.status,
         StatusCode::OK
     );
     // expired
     app.set_now(NOW + protocol::time::TTL_SECS);
     let token_b = app.login(&mut bob).await;
-    app.post("/v1/messages/fetch", &req, Some(&token_b))
+    app.fetch_message(&id, &token_b)
         .await
         .expect(404, ApiErrorReason::NotFound);
 }
@@ -1149,7 +976,7 @@ async fn certificate_upload_failing_profile_signature_validity_or_binding_is_400
         cert_sig: alice.cert_enc.clone(),
         cert_enc: alice.cert_sig.clone(),
     };
-    app.post("/v1/ca/certificates", &swapped, None)
+    app.post("/v1/certificates", &swapped, None)
         .await
         .expect(400, ApiErrorReason::Invalid);
     // subjects differ: Alice's Cert_sig with Bob's Cert_enc
@@ -1158,7 +985,7 @@ async fn certificate_upload_failing_profile_signature_validity_or_binding_is_400
         cert_sig: alice.cert_sig.clone(),
         cert_enc: bob.cert_enc.clone(),
     };
-    app.post("/v1/ca/certificates", &mixed, None)
+    app.post("/v1/certificates", &mixed, None)
         .await
         .expect(400, ApiErrorReason::Invalid);
 }
@@ -1194,7 +1021,7 @@ async fn certificate_upload_of_a_revoked_or_differently_listed_user_is_409() {
         cert_sig: cert_sig2,
         cert_enc: cert_enc2,
     };
-    app.post("/v1/ca/certificates", &pair2, None)
+    app.post("/v1/certificates", &pair2, None)
         .await
         .expect(409, ApiErrorReason::Duplicate);
     // after revocation both the old pair and a new pair for the UserID are refused
@@ -1202,7 +1029,7 @@ async fn certificate_upload_of_a_revoked_or_differently_listed_user_is_409() {
     app.upload_pair(&alice)
         .await
         .expect(409, ApiErrorReason::CertificateRevoked);
-    app.post("/v1/ca/certificates", &pair2, None)
+    app.post("/v1/certificates", &pair2, None)
         .await
         .expect(409, ApiErrorReason::CertificateRevoked);
 }
@@ -1220,7 +1047,7 @@ async fn revoke(app: &mut App, users: &[&User], number: u64) -> UploadCrlRespons
         .collect();
     let tbs = crl::build(&app.ca.cert, NOW, number, &revoked).unwrap();
     let list = crl::issue(&mut app.ca.backend, &app.ca.key, tbs).unwrap();
-    app.post("/v1/ca/crl", &list, None).await.ok()
+    app.post("/v1/crl", &list, None).await.ok()
 }
 
 #[tokio::test]
@@ -1232,7 +1059,7 @@ async fn crl_from_another_ca_is_400_invalid_and_a_stale_number_is_409_stale_crl(
     let mut other = new_ca("Other CA");
     let tbs = crl::build(&other.cert, NOW, 1, &[]).unwrap();
     let foreign = crl::issue(&mut other.backend, &other.key, tbs).unwrap();
-    app.post("/v1/ca/crl", &foreign, None)
+    app.post("/v1/crl", &foreign, None)
         .await
         .expect(400, ApiErrorReason::Invalid);
     let r = revoke(&mut app, &[&alice], 5).await;
@@ -1241,7 +1068,7 @@ async fn crl_from_another_ca_is_400_invalid_and_a_stale_number_is_409_stale_crl(
     assert_eq!(r.removed[0].as_bytes(), alice.keys.user_id);
     let tbs = crl::build(&app.ca.cert, NOW, 5, &[]).unwrap();
     let stale = crl::issue(&mut app.ca.backend, &app.ca.key, tbs).unwrap();
-    app.post("/v1/ca/crl", &stale, None)
+    app.post("/v1/crl", &stale, None)
         .await
         .expect(409, ApiErrorReason::StaleCrl);
 }
@@ -1251,20 +1078,14 @@ async fn revoked_users_lose_their_sessions_challenges_and_recipient_status() {
     let Some(mut app) = app().await else {
         return;
     };
-    let mut alice = app.register("Alice").await;
-    let mut bob = app.register("Bob").await;
-    let token_a = app.login(&mut alice).await;
-    let token_b = app.login(&mut bob).await;
+    let (mut alice, token_a) = app.signed_in("Alice").await;
+    let (bob, token_b) = app.signed_in("Bob").await;
     let env = app.compose(&mut alice, &[&bob], &[]).envelope;
     revoke(&mut app, &[&bob], 1).await;
     // Bob's session and challenges fail
-    app.post(
-        "/v1/messages/list",
-        &ListMessagesRequest { cursor: 0 },
-        Some(&token_b),
-    )
-    .await
-    .expect(403, ApiErrorReason::SenderRevoked);
+    app.list(0, &token_b)
+        .await
+        .expect(403, ApiErrorReason::SenderRevoked);
     app.post(
         "/v1/auth/challenge",
         &GetChallengeRequest::new(&bob.keys.user_id).unwrap(),
@@ -1288,4 +1109,308 @@ async fn revoked_users_lose_their_sessions_challenges_and_recipient_status() {
         .await
         .ok();
     assert!(r.found.is_empty());
+}
+
+// ---- Enrolment (5.3) ----
+
+use protocol::cms::ContentInfo;
+use protocol::pki::enrolment::ca::{self as ca_side, CaKey, Finished};
+use protocol::pki::enrolment::{user, Code, EnrolmentId, Invite};
+
+/// An enrolment as the CA holds it.
+fn held<'a>(
+    code: &'a Code,
+    invite: &'a Invite,
+    messages: &'a [ContentInfo],
+) -> ca_side::Enrolment<'a> {
+    ca_side::Enrolment {
+        code,
+        invite,
+        messages,
+    }
+}
+
+impl Ca {
+    /// The backend and the key the CA signs with.
+    fn signer(&mut self) -> (&mut SoftBackend, CaKey<'_>) {
+        let key = CaKey {
+            cert: &self.cert,
+            key: &self.key,
+        };
+        (&mut self.backend, key)
+    }
+}
+
+/// An invitation of `app`'s CA for `name`, expiring in an hour.
+fn invitation(ca: &mut Ca, name: &str) -> (Code, EnrolmentId, Invite) {
+    let (backend, key) = ca.signer();
+    let n = ca_side::invite(backend, key, name, 365, NOW + 3600, NOW).unwrap();
+    (*n.code, n.enrolment_id, n.invite)
+}
+
+fn message(id: &EnrolmentId, m: &ContentInfo) -> EnrolmentMessage {
+    EnrolmentMessage::new(id, m.clone()).unwrap()
+}
+
+impl App {
+    async fn fetch(&self, ids: &[EnrolmentId]) -> Vec<Enrolment> {
+        let r: FetchEnrolmentsResponse = self
+            .post(
+                "/v1/enrolment/fetch",
+                &FetchEnrolmentsRequest::new(ids).unwrap(),
+                None,
+            )
+            .await
+            .ok();
+        r.found
+    }
+}
+
+#[tokio::test]
+async fn enrolment_is_relayed_in_turn_and_retries_are_answered_alike() {
+    let Some(mut app) = app().await else {
+        return;
+    };
+    let mut curve = Curve257::new().unwrap();
+    let (code, id, invite) = invitation(&mut app.ca, "Alice");
+    let ack: EnrolmentAck = app.post("/v1/invites", &invite, None).await.ok();
+    assert_eq!(ack.enrolment_id.as_bytes(), id);
+    // the same invitation again is a retry; another one under the same id is a duplicate
+    app.post("/v1/invites", &invite, None)
+        .await
+        .ok::<EnrolmentAck>();
+    let other = Invite::sign(
+        &mut app.ca.backend,
+        &app.ca.key,
+        &id,
+        "Mallory",
+        365,
+        NOW + 3600,
+    )
+    .unwrap();
+    app.post("/v1/invites", &other, None)
+        .await
+        .expect(409, ApiErrorReason::Duplicate);
+    let found = app.fetch(&[id, [0u8; 16]]).await;
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].invite, invite);
+    assert!(found[0].messages.is_empty());
+
+    // the user's requests; the decrypted challenge before the CA's challenge is out of turn
+    let mut ub = SoftBackend::new(Box::new(KeyStore::new())).unwrap();
+    let keys = UserKeys::generate(&mut ub).unwrap();
+    let (first, exchange) = user::request(&mut ub, &keys, &invite, &code, NOW).unwrap();
+    app.post("/v1/enrolment/pop", &message(&id, &first), None)
+        .await
+        .expect(409, ApiErrorReason::Duplicate);
+    app.post("/v1/enrolment/request", &message(&id, &first), None)
+        .await
+        .ok::<EnrolmentAck>();
+    app.post("/v1/enrolment/request", &message(&id, &first), None)
+        .await
+        .ok::<EnrolmentAck>();
+    let (again, _) = user::request(&mut ub, &keys, &invite, &code, NOW).unwrap();
+    app.post("/v1/enrolment/request", &message(&id, &again), None)
+        .await
+        .expect(409, ApiErrorReason::Duplicate);
+
+    // a challenge not signed by CA_root is invalid; the CA's own is stored
+    let (backend, key) = app.ca.signer();
+    let (challenge, y) = ca_side::challenge(
+        backend,
+        &mut curve,
+        key,
+        held(&code, &invite, std::slice::from_ref(&first)),
+        NOW,
+    )
+    .unwrap();
+    let mut foreign = new_ca("Foreign CA");
+    let fake = ca_side::reject(
+        &mut foreign.backend,
+        &foreign.key,
+        &first,
+        protocol::pki::enrolment::FailInfo::BadRequest,
+        NOW,
+    )
+    .unwrap();
+    app.post("/v1/enrolment/challenge", &message(&id, &fake), None)
+        .await
+        .expect(400, ApiErrorReason::Invalid);
+    app.post("/v1/enrolment/challenge", &message(&id, &challenge), None)
+        .await
+        .ok::<EnrolmentAck>();
+
+    // the answer, then the result
+    let (answer, exchange) = user::answer_challenge(
+        &mut ub,
+        &mut curve,
+        &app.ca.cert,
+        &keys,
+        &[first.clone(), challenge.clone()],
+        &exchange,
+        NOW,
+    )
+    .unwrap();
+    app.post("/v1/enrolment/pop", &message(&id, &answer), None)
+        .await
+        .ok::<EnrolmentAck>();
+    let (backend, key) = app.ca.signer();
+    let Finished::Issued { response, .. } = ca_side::finish(
+        backend,
+        &mut curve,
+        key,
+        held(
+            &code,
+            &invite,
+            &[first.clone(), challenge.clone(), answer.clone()],
+        ),
+        &y,
+        NOW,
+    )
+    .unwrap() else {
+        panic!("not issued");
+    };
+    app.post("/v1/enrolment/result", &message(&id, &response), None)
+        .await
+        .ok::<EnrolmentAck>();
+    let found = app.fetch(&[id]).await;
+    assert_eq!(
+        found[0].messages,
+        vec![first, challenge, answer, response.clone()]
+    );
+    user::read_certificates(
+        &mut curve,
+        &app.ca.cert,
+        &keys,
+        &invite,
+        &exchange,
+        &response,
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn enrolment_refuses_foreign_invitations_expiry_and_a_reused_key() {
+    let Some(mut app) = app().await else {
+        return;
+    };
+    // an invitation of another CA, or outside (now, now + 7 days]
+    let mut foreign = new_ca("Foreign CA");
+    let (_, _, theirs) = invitation(&mut foreign, "Alice");
+    app.post("/v1/invites", &theirs, None)
+        .await
+        .expect(400, ApiErrorReason::Invalid);
+    let id = [9u8; 16];
+    let late = Invite::sign(
+        &mut app.ca.backend,
+        &app.ca.key,
+        &id,
+        "A",
+        1,
+        NOW + 8 * 86400,
+    )
+    .unwrap();
+    app.post("/v1/invites", &late, None)
+        .await
+        .expect(400, ApiErrorReason::Invalid);
+
+    // a request for an unknown id, then one key pair under two invitations
+    let (code, id, invite) = invitation(&mut app.ca, "Alice");
+    let (code2, id2, invite2) = invitation(&mut app.ca, "Alice again");
+    let mut ub = SoftBackend::new(Box::new(KeyStore::new())).unwrap();
+    let keys = UserKeys::generate(&mut ub).unwrap();
+    let (first, _) = user::request(&mut ub, &keys, &invite, &code, NOW).unwrap();
+    app.post("/v1/enrolment/request", &message(&id, &first), None)
+        .await
+        .expect(404, ApiErrorReason::NotFound);
+    for i in [&invite, &invite2] {
+        app.post("/v1/invites", i, None).await.ok::<EnrolmentAck>();
+    }
+    app.post("/v1/enrolment/request", &message(&id, &first), None)
+        .await
+        .ok::<EnrolmentAck>();
+    let (second, _) = user::request(&mut ub, &keys, &invite2, &code2, NOW).unwrap();
+    app.post("/v1/enrolment/request", &message(&id2, &second), None)
+        .await
+        .expect(409, ApiErrorReason::Duplicate);
+
+    // not a PKIData with the two requests
+    let bare = ContentInfo {
+        content_type: protocol::pki::algs::ID_DATA,
+        content: der::asn1::Any::null(),
+    };
+    app.post("/v1/enrolment/request", &message(&id2, &bare), None)
+        .await
+        .expect(400, ApiErrorReason::Rejected);
+
+    // after expiresAt nothing more is stored, but the enrolment is still returned
+    app.clock.store(NOW + 3600, Ordering::SeqCst);
+    app.post("/v1/enrolment/request", &message(&id2, &second), None)
+        .await
+        .expect(404, ApiErrorReason::NotFound);
+    app.post("/v1/enrolment/request", &message(&id, &first), None)
+        .await
+        .expect(404, ApiErrorReason::NotFound);
+    assert_eq!(app.fetch(&[id, id2]).await.len(), 2);
+    app.post(
+        "/v1/enrolment/fetch",
+        &FetchEnrolmentsRequest::new(&[id, id]).unwrap(),
+        None,
+    )
+    .await
+    .expect(400, ApiErrorReason::Rejected);
+}
+
+#[tokio::test]
+async fn enrolment_bodies_stop_at_8_kib_and_invitations_allow_the_clock_skew() {
+    let Some(mut app) = app().await else {
+        return;
+    };
+    // T_invite plus the 5 minutes of skew, and one second more
+    for (ahead, stored) in [(7 * 86_400 + 300, true), (7 * 86_400 + 301, false)] {
+        let id = [(ahead % 251) as u8; 16];
+        let invite =
+            Invite::sign(&mut app.ca.backend, &app.ca.key, &id, "A", 1, NOW + ahead).unwrap();
+        let reply = app.post("/v1/invites", &invite, None).await;
+        if stored {
+            reply.ok::<EnrolmentAck>();
+        } else {
+            reply.expect(400, ApiErrorReason::Invalid);
+        }
+    }
+
+    // the same certification requests, padded past 8 KiB and signed again: refused for size alone
+    let (code, id, invite) = invitation(&mut app.ca, "Alice");
+    app.post("/v1/invites", &invite, None)
+        .await
+        .ok::<EnrolmentAck>();
+    let mut ub = SoftBackend::new(Box::new(KeyStore::new())).unwrap();
+    let keys = UserKeys::generate(&mut ub).unwrap();
+    let (first, _) = user::request(&mut ub, &keys, &invite, &code, NOW).unwrap();
+    let (_, mut data) =
+        protocol::pki::enrolment::cmc::open::<protocol::pki::enrolment::cmc::PkiData>(
+            &first,
+            protocol::pki::algs::ID_CCT_PKI_DATA,
+        )
+        .unwrap();
+    data.other_msg_sequence.push(
+        der::asn1::Any::encode_from(&der::asn1::OctetString::new(vec![0u8; 9000]).unwrap())
+            .unwrap(),
+    );
+    let signed = protocol::cms::SignedData::sign(
+        &mut ub,
+        &keys.sig_key,
+        protocol::pki::algs::ID_CCT_PKI_DATA,
+        data.to_der().unwrap(),
+        NOW,
+        None,
+    )
+    .unwrap();
+    let padded = ContentInfo::signed(&signed).unwrap();
+    app.post("/v1/enrolment/request", &message(&id, &padded), None)
+        .await
+        .expect(400, ApiErrorReason::Rejected);
+    app.post("/v1/enrolment/request", &message(&id, &first), None)
+        .await
+        .ok::<EnrolmentAck>();
 }

@@ -2,14 +2,12 @@
 //! the content encryption of `EncryptedContentInfo`, and checks 1 and 2 of 5.8.1 on their own, for
 //! the server, which has no key.
 
-use crate::keys::backend::KeyBackend;
-use crate::keys::point;
-use crate::{WrappedCEK, CEK};
 use der::asn1::{ObjectIdentifier, OctetString, SetOfVec};
-use uapkic::dstu4145::{CompressedPoint, Curve257};
+use uapkic::dstu4145::{CompressedPoint, Curve257, FIELD_LEN};
 use uapkic::kalyna;
 use zeroize::Zeroizing;
 
+use crate::asn1;
 use crate::cms::kdf::UKM_LEN;
 use crate::cms::{
     EncryptedContentInfo, EnvelopedData, KeyAgreeRecipientIdentifier, KeyAgreeRecipientInfo,
@@ -17,9 +15,11 @@ use crate::cms::{
     RecipientKeyIdentifier,
 };
 use crate::error::{require, Error, Result};
-use crate::keys::{self, KeyId};
+use crate::keys::backend::KeyBackend;
+use crate::keys::{point, random, KeyId, KEY_ID_LEN, WRAPPED_CEK_LEN};
 use crate::pki::algs;
 use crate::pki::cert::Certificate;
+use crate::{WrappedCEK, CEK};
 
 pub const VERSION: u8 = 2;
 pub const KARI_VERSION: u8 = 3;
@@ -45,7 +45,7 @@ impl EnvelopedData {
     /// The sender's key path of 5.7: one ephemeral key, one KEK and one wrapped CEK per recipient,
     /// the content encrypted under `cek` and `iv`. `recipients` keep their order in
     /// `recipientEncryptedKeys`; their points must have passed validation (5.11). `content_type` is
-    /// `id-signedData` for a message and `id-data` for the proof of possession (5.3.1).
+    /// `id-signedData` for a message and `id-data` for the enrolment challenge (5.3.5).
     pub fn seal(
         backend: &mut dyn KeyBackend,
         recipients: &[Recipient],
@@ -62,6 +62,7 @@ impl EnvelopedData {
             wrapped.len() == recipients.len(),
             "one wrapped CEK per recipient",
         )?;
+
         let recipient_encrypted_keys = recipients
             .iter()
             .zip(wrapped.iter())
@@ -74,21 +75,21 @@ impl EnvelopedData {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        let mut recipient_infos = SetOfVec::new();
-        recipient_infos.insert(RecipientInfo::Kari(KeyAgreeRecipientInfo {
+        let kari = KeyAgreeRecipientInfo {
             version: KARI_VERSION,
             originator: OriginatorIdentifierOrKey::OriginatorKey(OriginatorPublicKey {
                 algorithm: algs::originator_key(),
-                public_key: keys::subject_public_key(&originator)?,
+                public_key: asn1::to_bit_string(&originator)?,
             }),
             ukm: Some(OctetString::new(ukm.as_slice())?),
             key_encryption_algorithm: algs::key_encryption()?,
             recipient_encrypted_keys,
-        }))?;
+        };
+
         let ciphertext = kalyna::cfb_encrypt(cek, iv, content)?;
         Ok(EnvelopedData {
             version: VERSION,
-            recipient_infos,
+            recipient_infos: SetOfVec::try_from(vec![RecipientInfo::Kari(kari)])?,
             encrypted_content_info: EncryptedContentInfo {
                 content_type,
                 content_encryption_algorithm: algs::content_encryption(iv)?,
@@ -97,9 +98,22 @@ impl EnvelopedData {
         })
     }
 
+    /// [`EnvelopedData::seal`] under a fresh CEK, IV and UKM from the combined generator (5.7).
+    pub fn seal_random(
+        backend: &mut dyn KeyBackend,
+        recipients: &[Recipient],
+        content_type: ObjectIdentifier,
+        content: &[u8],
+    ) -> Result<EnvelopedData> {
+        let cek: Zeroizing<CEK> = Zeroizing::new(random::combined_array(backend)?);
+        let iv = random::combined_array(backend)?;
+        let ukm = random::combined_array(backend)?;
+        EnvelopedData::seal(backend, recipients, content_type, content, &cek, &iv, &ukm)
+    }
+
     fn kari(&self) -> Result<&KeyAgreeRecipientInfo> {
-        require(self.recipient_infos.len() == 1, "recipientInfos count")?;
-        let RecipientInfo::Kari(kari) = &self.recipient_infos.as_slice()[0];
+        let RecipientInfo::Kari(kari) =
+            asn1::single(self.recipient_infos.as_slice(), "recipientInfos count")?;
         Ok(kari)
     }
 
@@ -118,43 +132,42 @@ impl EnvelopedData {
             &algs::key_encryption()?,
             "keyEncryptionAlgorithm",
         )?;
-        let OriginatorIdentifierOrKey::OriginatorKey(ok) = &kari.originator;
+
+        let originator = kari.originator_key();
         algs::expect(
-            &ok.algorithm,
+            &originator.algorithm,
             &algs::originator_key(),
             "originatorKey.algorithm",
         )?;
-        keys::point_from_bit_string(&ok.public_key)?;
-        let ukm = kari.ukm.as_ref().ok_or(Error::Profile("ukm absent"))?;
-        require(ukm.as_bytes().len() == UKM_LEN, "ukm length")?;
+        asn1::from_bit_string::<FIELD_LEN>(&originator.public_key, "originatorKey.publicKey")?;
+        kari.ukm()?;
+
         require(
             !kari.recipient_encrypted_keys.is_empty(),
             "recipientEncryptedKeys empty",
         )?;
         for rek in &kari.recipient_encrypted_keys {
-            let KeyAgreeRecipientIdentifier::RKeyId(rid) = &rek.rid;
+            require(rek.ski().len() == KEY_ID_LEN, "rid length")?;
             require(
-                rid.subject_key_identifier.as_bytes().len() == std::mem::size_of::<KeyId>(),
-                "rid length",
-            )?;
-            require(
-                rek.encrypted_key.as_bytes().len() == crate::WRAPPED_CEK_LEN,
+                rek.encrypted_key.as_bytes().len() == WRAPPED_CEK_LEN,
                 "encryptedKey length",
             )?;
         }
+
         let eci = &self.encrypted_content_info;
         require(
             eci.content_type == content_type,
             "encryptedContentInfo.contentType",
         )?;
         algs::content_encryption_iv(&eci.content_encryption_algorithm)?;
-        require(eci.encrypted_content.is_some(), "encryptedContent absent")
+        eci.ciphertext()?;
+        Ok(())
     }
 
     /// The sender's ephemeral point `E`, validated (check 2 of 5.8.1).
     pub fn originator(&self, curve: &Curve257) -> Result<CompressedPoint> {
-        let OriginatorIdentifierOrKey::OriginatorKey(ok) = &self.kari()?.originator;
-        let e = keys::point_from_bit_string(&ok.public_key)?;
+        let key = &self.kari()?.originator_key().public_key;
+        let e = asn1::from_bit_string(key, "originatorKey.publicKey")?;
         point::validate(curve, &e)?;
         Ok(e)
     }
@@ -165,10 +178,7 @@ impl EnvelopedData {
             .kari()?
             .recipient_encrypted_keys
             .iter()
-            .map(|rek| {
-                let KeyAgreeRecipientIdentifier::RKeyId(rid) = &rek.rid;
-                rid.subject_key_identifier.as_bytes()
-            })
+            .map(RecipientEncryptedKey::ski)
             .collect())
     }
 
@@ -178,12 +188,9 @@ impl EnvelopedData {
             .kari()?
             .recipient_encrypted_keys
             .iter()
-            .find(|rek| {
-                let KeyAgreeRecipientIdentifier::RKeyId(rid) = &rek.rid;
-                rid.subject_key_identifier.as_bytes() == own_key
-            })
+            .find(|rek| rek.ski() == own_key)
             .ok_or(Error::NotARecipient)?;
-        keys::fixed(&own.encrypted_key, "encryptedKey length")
+        asn1::fixed(&own.encrypted_key, "encryptedKey length")
     }
 
     /// The recipient's key path of 5.8, checks 1 to 3 of 5.8.1: [`EnvelopedData::check`] for
@@ -198,20 +205,16 @@ impl EnvelopedData {
         content_type: ObjectIdentifier,
     ) -> Result<Vec<u8>> {
         self.check(content_type)?;
-        let kari = self.kari()?;
         let originator = self.originator(curve)?;
         let wrapped = self.own_entry(own_key)?;
-        let ukm: [u8; UKM_LEN] = keys::fixed(
-            kari.ukm.as_ref().ok_or(Error::Profile("ukm absent"))?,
-            "ukm length",
-        )?;
+        let ukm = self.kari()?.ukm()?;
         let eci = &self.encrypted_content_info;
         let iv = algs::content_encryption_iv(&eci.content_encryption_algorithm)?;
-        let ciphertext = eci
-            .encrypted_content
-            .as_ref()
-            .ok_or(Error::Profile("encryptedContent absent"))?;
         let cek = Zeroizing::new(backend.unwrap_cek(own_key, &originator, &ukm, &wrapped)?);
-        Ok(kalyna::cfb_decrypt(&cek, &iv, ciphertext.as_bytes())?)
+        Ok(kalyna::cfb_decrypt(
+            &cek,
+            &iv,
+            eci.ciphertext()?.as_bytes(),
+        )?)
     }
 }

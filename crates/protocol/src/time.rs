@@ -36,12 +36,10 @@ pub fn from_generalized(t: &GeneralizedTime) -> UnixSeconds {
 /// X.509 `Time` as RFC 5280 §4.1.2.5 requires: UTCTime through 2049, GeneralizedTime from 2050.
 pub fn x509(t: UnixSeconds) -> Result<Time> {
     let d = Duration::from_secs(t);
-    match UtcTime::from_unix_duration(d) {
-        Ok(u) => Ok(Time::UtcTime(u)),
-        Err(_) => Ok(Time::GeneralTime(
-            GeneralizedTime::from_unix_duration(d).map_err(|_| Error::Time)?,
-        )),
-    }
+    UtcTime::from_unix_duration(d)
+        .map(Time::UtcTime)
+        .or_else(|_| GeneralizedTime::from_unix_duration(d).map(Time::GeneralTime))
+        .map_err(|_| Error::Time)
 }
 
 pub fn from_x509(t: &Time) -> UnixSeconds {

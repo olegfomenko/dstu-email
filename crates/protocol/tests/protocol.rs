@@ -1,5 +1,5 @@
 use der::{Decode, Encode};
-use protocol::auth::{self, AuthTbs, EncKeyBinding, SessionToken, SessionTokenBody};
+use protocol::auth::{self, AuthTbs, SessionToken, SessionTokenBody};
 use protocol::cms::envelope::Recipient;
 use protocol::cms::kdf::{SharedInfo, UKM_LEN};
 use protocol::cms::signed::Verified;
@@ -11,7 +11,7 @@ use protocol::message::payload::Payload;
 use protocol::pki::cert::{self, Certificate, Kind, Request, TbsCertificate};
 use protocol::pki::csr::CertificationRequest;
 use protocol::KeyId;
-use protocol::{keys, pki::algs, pki::crl, pki::sig, time, Error};
+use protocol::{asn1, keys, pki::algs, pki::crl, pki::sig, time, Error};
 use uapkic::dstu4145::{CompressedPoint, Curve257};
 use uapkic::{drbg, hash};
 use x509_cert::ext::pkix::CrlReason;
@@ -63,7 +63,6 @@ struct User {
     backend: SoftBackend,
     sig_key: KeyId,
     enc_key: KeyId,
-    enc_point: CompressedPoint,
     user_id: keys::UserId,
     cert_sig: Certificate,
     cert_enc: Certificate,
@@ -107,7 +106,6 @@ fn enroll(ca: &mut Ca, display_name: &str) -> User {
         backend,
         sig_key,
         enc_key,
-        enc_point,
         user_id,
         cert_sig,
         cert_enc,
@@ -175,15 +173,15 @@ fn spki_ski_user_id_and_base32_round_trip() {
 #[test]
 fn signature_encodings_round_trip() {
     let s: [u8; 64] = core::array::from_fn(|i| i as u8);
-    let bs = sig::to_bit_string(&s).unwrap();
+    let bs = asn1::to_bit_string(&s).unwrap();
     assert_eq!(bs.raw_bytes().len(), 66); // 04 40 ‖ 64 bytes
-    assert_eq!(sig::from_bit_string(&bs).unwrap(), s);
+    assert_eq!(asn1::from_bit_string::<64>(&bs, "sig").unwrap(), s);
     let os = sig::to_octet_string(&s).unwrap();
     assert_eq!(os.as_bytes(), s);
     assert_eq!(sig::from_octet_string(&os).unwrap(), s);
 }
 
-// ---- Certificates (4.2), CRLs (5.4) and requests (5.3.2) ----
+// ---- Certificates (4.2), CRLs (5.4) and requests (5.3.4) ----
 
 #[test]
 fn certificates_are_issued_and_validated() {
@@ -315,15 +313,23 @@ fn certificate_request_is_built_and_verified() {
     assert_eq!(subject.user_id, keys::user_id_of_point(&sig_point).unwrap());
     assert_eq!(subject.display_name, "Alice");
 
-    // a request whose SPKI is another key: the UID no longer matches, before the signature is even
-    // checked
+    // a request whose SPKI is another key: its SKI no longer matches the extensionRequest, before
+    // the signature is even checked
     let mut bob = backend();
     let (_, bob_point) = bob.generate(KeyUsage::Sign).unwrap();
     let mut forged = req.clone();
     forged.info.subject_pk_info = keys::spki(&bob_point).unwrap();
     assert!(matches!(
         forged.verify(&mut curve),
-        Err(Error::Profile("CertificationRequest subject UID"))
+        Err(Error::Profile("CertificationRequest attributes"))
+    ));
+
+    // the extensionRequest is required (5.3.4)
+    let mut bare = req.clone();
+    bare.info.attributes = der::asn1::SetOfVec::new();
+    assert!(matches!(
+        bare.verify(&mut curve),
+        Err(Error::Profile("CertificationRequest attributes"))
     ));
 
     // a flipped signature byte
@@ -358,7 +364,7 @@ fn send(sender: &mut User, recipients: &[&User], body: &str) -> Sent {
         &[],
     )
     .unwrap();
-    let sd = SignedData::build(&mut sender.backend, &sender.cert_sig, &p, NOW).unwrap();
+    let sd = SignedData::sign_payload(&mut sender.backend, &sender.cert_sig, &p, NOW).unwrap();
     let sd_der = sd.to_der().unwrap();
 
     let mut recips: Vec<Recipient> = recipients
@@ -399,9 +405,9 @@ fn receive(me: &mut User, ca: &Certificate, envelope_der: &[u8]) -> protocol::Re
         protocol::pki::algs::ID_SIGNED_DATA,
     )?;
     let sd = SignedData::from_der(&sd_der)?;
-    let v = sd.verify(&mut curve, ca, NOW)?;
+    let v = sd.verify_payload(&mut curve, ca, NOW)?;
     let checked = v.payload.check()?;
-    checked.matches_header(&env.header)?;
+    checked.matches_header(&env.header.check()?)?;
     assert_eq!(checked.from, v.sender, "check 7");
     assert!(
         env.header.check()?.recipients.contains(&me.user_id),
@@ -468,7 +474,7 @@ fn tampering_with_the_envelope_is_detected() {
         .unwrap();
     let outcome = SignedData::from_der(&sd_der)
         .map_err(Error::from)
-        .and_then(|sd| sd.verify(&mut Curve257::new().unwrap(), &ca.cert, NOW));
+        .and_then(|sd| sd.verify_payload(&mut Curve257::new().unwrap(), &ca.cert, NOW));
     assert!(outcome.is_err());
 
     // a flipped wrapped-key byte fails the wrap check value
@@ -515,7 +521,7 @@ fn signed_attributes_are_a_set_of_and_implicitly_tagged_in_signer_info() {
         &[],
     )
     .unwrap();
-    let sd = SignedData::build(&mut alice.backend, &alice.cert_sig, &p, NOW).unwrap();
+    let sd = SignedData::sign_payload(&mut alice.backend, &alice.cert_sig, &p, NOW).unwrap();
     let si = &sd.signer_infos.as_slice()[0];
     let attrs = si.signed_attrs.as_ref().unwrap();
     assert_eq!(attrs.len(), 3);
@@ -553,10 +559,10 @@ fn payload_header_mismatch_is_detected() {
         )
         .unwrap();
     let sd = SignedData::from_der(&sd_der).unwrap();
-    let v = sd.verify(&mut curve, &ca.cert, NOW).unwrap();
+    let v = sd.verify_payload(&mut curve, &ca.cert, NOW).unwrap();
     let checked = v.payload.check().unwrap();
     assert!(matches!(
-        checked.matches_header(&env.header),
+        checked.matches_header(&env.header.check().unwrap()),
         Err(Error::Profile("recipients differ from Payload.to ∪ {from}"))
     ));
 }
@@ -587,7 +593,7 @@ fn session_token_is_issued_and_verified_statelessly() {
 }
 
 #[test]
-fn auth_tbs_and_enc_key_binding_sign_and_verify() {
+fn auth_tbs_signs_and_verifies() {
     let mut ca = new_ca();
     let mut alice = enroll(&mut ca, "Alice");
     let mut curve = Curve257::new().unwrap();
@@ -603,20 +609,6 @@ fn auth_tbs_and_enc_key_binding_sign_and_verify() {
     let der = tbs.to_der().unwrap();
     let s = sig::sign(&mut alice.backend, &alice.sig_key, &der).unwrap();
     sig::verify(&mut curve, &point, &der, &s).unwrap();
-
-    let ekb = EncKeyBinding::new(
-        &alice.user_id,
-        keys::spki(&alice.enc_point).unwrap(),
-        time::generalized(NOW).unwrap(),
-    )
-    .unwrap();
-    let der = ekb.to_der().unwrap();
-    let s = sig::sign(&mut alice.backend, &alice.sig_key, &der).unwrap();
-    sig::verify(&mut curve, &point, &der, &s).unwrap();
-    assert_eq!(
-        keys::point_from_spki(&ekb.enc_key).unwrap(),
-        alice.enc_point
-    );
 }
 
 // ---- Interoperability ----
@@ -634,7 +626,7 @@ fn real_dstu_certificate_carries_a_valid_point_in_our_encoding() {
     .unwrap();
     let cert = x509_cert::Certificate::from_der(&der).unwrap();
     let spki = cert.tbs_certificate().subject_public_key_info();
-    let point = keys::point_from_bit_string(&spki.subject_public_key).unwrap();
+    let point: CompressedPoint = asn1::from_bit_string(&spki.subject_public_key, "key").unwrap();
     let curve = Curve257::new().unwrap();
     let q = protocol::keys::point::validate(&curve, &point).unwrap();
     assert_eq!(curve.compress(&q).unwrap(), point);

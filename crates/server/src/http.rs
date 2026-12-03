@@ -45,7 +45,7 @@ where
     async fn from_request(req: Request, _state: &SharedState) -> Result<Self> {
         let raw = read_body(req, protocol::api::DER_MEDIA_TYPE, MAX).await?;
         let value = T::from_der(&raw).map_err(|_| Fail::rejected())?;
-        // strict DER (rule 4): the decoder accepts an encoded DEFAULT value, the re-encoding drops it
+        // strict DER (rule 4): the decoder accepts an encoded DEFAULT value, re-encoding drops it
         if value.to_der().map_err(|_| Fail::rejected())? != raw {
             return Err(Fail::rejected());
         }
@@ -67,10 +67,11 @@ impl FromRequestParts<SharedState> for Session {
             .and_then(|v| v.to_str().ok())
             .ok_or_else(Fail::session_invalid)?;
         let token: SessionToken = protocol::api::parse_header_value(value)?;
+        let now = state.now();
         let user = token
-            .verify(&state.k_session, state.now())
+            .verify(&state.k_session, now)
             .map_err(|_| Fail::session_invalid())?;
-        if !crate::store::is_listed(state.store.get_pool(), &user, state.now()).await? {
+        if !crate::store::is_listed(state.store.pool(), &user, now).await? {
             return Err(Fail::sender_revoked());
         }
         Ok(Session(user))
@@ -120,7 +121,7 @@ pub fn with_headers(mut response: Response, content_type: &'static str) -> Respo
 
 /// A 200 with a DER body; an encoding failure is the server's (rule 7).
 pub fn der_ok<T: Encode>(value: &T) -> Result<Response> {
-    let body = value.to_der().map_err(|_| Fail::unknown_status())?;
+    let body = value.to_der().map_err(Fail::fault)?;
     Ok(with_headers(
         (StatusCode::OK, body).into_response(),
         protocol::api::DER_MEDIA_TYPE,

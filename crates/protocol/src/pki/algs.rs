@@ -2,7 +2,7 @@
 //! (5.12.4), built and checked by DER equality so that no variant of an encoding passes.
 
 use der::asn1::{Any, ObjectIdentifier, OctetString};
-use der::{Decode, Encode, Sequence};
+use der::{Decode, Encode, EncodeValue, Sequence, Tagged};
 use spki::AlgorithmIdentifierOwned as AlgorithmIdentifier;
 
 use crate::error::{require, Result};
@@ -26,6 +26,38 @@ pub const COFACTOR_DH_KUPYNA_KDF: ObjectIdentifier =
     ObjectIdentifier::new_unwrap("1.2.804.2.1.1.1.1.3.7");
 /// `id-dstu7624-wrap`, `Dstu7624Wrap`.
 pub const KALYNA_WRAP: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.804.2.1.1.1.1.1.3.11");
+
+/// Kupyna-256-KMAC, the keyed mode of DSTU 7564 (`OID_DSTU7564_256_MAC` of UAPKI): the MAC of the
+/// enrolment's code proof and proof of possession (5.3.4, 5.3.6).
+pub const KUPYNA256_KMAC: ObjectIdentifier =
+    ObjectIdentifier::new_unwrap("1.2.804.2.1.1.1.1.2.2.4");
+
+/// `extensionRequest` (PKCS #9): the attribute of a PKCS #10 request that carries extensions.
+pub const EXTENSION_REQUEST: ObjectIdentifier =
+    ObjectIdentifier::new_unwrap("1.2.840.113549.1.9.14");
+
+// ---- CMC (RFC 5272, RFC 6402), 5.12.2 ----
+
+/// `id-cct-PKIData`, the content type of the user's enrolment messages.
+pub const ID_CCT_PKI_DATA: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.6.1.5.5.7.12.2");
+/// `id-cct-PKIResponse`, the content type of the CA's enrolment messages.
+pub const ID_CCT_PKI_RESPONSE: ObjectIdentifier =
+    ObjectIdentifier::new_unwrap("1.3.6.1.5.5.7.12.3");
+pub const ID_CMC_IDENTIFICATION: ObjectIdentifier =
+    ObjectIdentifier::new_unwrap("1.3.6.1.5.5.7.7.2");
+pub const ID_CMC_TRANSACTION_ID: ObjectIdentifier =
+    ObjectIdentifier::new_unwrap("1.3.6.1.5.5.7.7.5");
+pub const ID_CMC_SENDER_NONCE: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.6.1.5.5.7.7.6");
+pub const ID_CMC_RECIPIENT_NONCE: ObjectIdentifier =
+    ObjectIdentifier::new_unwrap("1.3.6.1.5.5.7.7.7");
+pub const ID_CMC_ENCRYPTED_POP: ObjectIdentifier =
+    ObjectIdentifier::new_unwrap("1.3.6.1.5.5.7.7.9");
+pub const ID_CMC_DECRYPTED_POP: ObjectIdentifier =
+    ObjectIdentifier::new_unwrap("1.3.6.1.5.5.7.7.10");
+pub const ID_CMC_STATUS_INFO_V2: ObjectIdentifier =
+    ObjectIdentifier::new_unwrap("1.3.6.1.5.5.7.7.25");
+pub const ID_CMC_IDENTITY_PROOF_V2: ObjectIdentifier =
+    ObjectIdentifier::new_unwrap("1.3.6.1.5.5.7.7.34");
 
 /// The CMS content types and signed-attribute identifiers (RFC 5911 module). `id-data` is the
 /// `eContentType` of `SignedData` (5.6.3): the signed bytes are `DER(Payload)`, typed by the
@@ -66,10 +98,13 @@ fn without_params(algorithm: ObjectIdentifier) -> AlgorithmIdentifier {
     }
 }
 
-fn with_params<T: Encode>(algorithm: ObjectIdentifier, params: &T) -> Result<AlgorithmIdentifier> {
+fn with_params<T: EncodeValue + Tagged>(
+    algorithm: ObjectIdentifier,
+    params: &T,
+) -> Result<AlgorithmIdentifier> {
     Ok(AlgorithmIdentifier {
         oid: algorithm,
-        parameters: Some(Any::from_der(&params.to_der()?)?),
+        parameters: Some(Any::encode_from(params)?),
     })
 }
 
@@ -99,6 +134,12 @@ pub fn originator_key() -> AlgorithmIdentifier {
 /// Digest algorithm: `Kupyna-256`, parameters absent (5.12.4).
 pub fn digest() -> AlgorithmIdentifier {
     without_params(KUPYNA256)
+}
+
+/// MAC algorithm of the enrolment (`macAlgID`, `thePOPAlgID`): `Kupyna-256-KMAC`, parameters
+/// absent (5.12.4).
+pub fn kmac() -> AlgorithmIdentifier {
+    without_params(KUPYNA256_KMAC)
 }
 
 /// Key wrap algorithm: `{ id-dstu7624-wrap, NULL }` (5.9 `keyInfo`, 5.6.2 parameters).
@@ -134,6 +175,11 @@ pub fn expect(
 /// Requires the digest algorithm of the profile.
 pub fn expect_digest(actual: &AlgorithmIdentifier, what: &'static str) -> Result<()> {
     expect(actual, &digest(), what)
+}
+
+/// Requires the signature algorithm of the profile.
+pub fn expect_signature(actual: &AlgorithmIdentifier, what: &'static str) -> Result<()> {
+    expect(actual, &signature(), what)
 }
 
 /// Requires the content encryption algorithm of the profile and returns its IV.

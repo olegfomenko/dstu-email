@@ -12,7 +12,7 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::io::Write;
+use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
@@ -68,7 +68,7 @@ impl FileStore {
             .open(sibling(&path, ".lock"))
             .map_err(storage)?;
         lock.try_lock()
-            .map_err(|_| Error::Storage("the key store is open elsewhere".into()))?;
+            .map_err(|_| storage("the key store is open elsewhere"))?;
         let mut store = FileStore {
             path,
             _lock: lock,
@@ -78,7 +78,7 @@ impl FileStore {
         };
         match fs::read(&store.path) {
             Ok(bytes) => store.entries = store.decode(&bytes)?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(storage(e)),
         }
         Ok(store)
@@ -96,27 +96,21 @@ impl FileStore {
         self.entries.is_empty()
     }
 
-    fn decode(&self, bytes: &[u8]) -> Result<HashMap<Vec<u8>, Zeroizing<Vec<u8>>>> {
-        let min = MAGIC.len() + IV_LEN + TAG_LEN;
-        if bytes.len() < min || &bytes[..MAGIC.len()] != MAGIC {
-            return Err(Error::Storage("not a key store file".into()));
+    fn decode(&self, bytes: &[u8]) -> Result<Entries> {
+        let not_a_store = || storage("not a key store file");
+        let (magic, body) = bytes
+            .split_first_chunk::<{ MAGIC.len() }>()
+            .ok_or_else(not_a_store)?;
+        let (body, tag) = body.split_last_chunk::<TAG_LEN>().ok_or_else(not_a_store)?;
+        let (iv, ciphertext) = body.split_first_chunk::<IV_LEN>().ok_or_else(not_a_store)?;
+        if magic != MAGIC {
+            return Err(not_a_store());
         }
-        let (body, tag) = bytes.split_at(bytes.len() - TAG_LEN);
-        let expected = kalyna::cmac(&self.k_mac, &body[MAGIC.len()..])?;
-        let tag: [u8; TAG_LEN] = tag.try_into().map_err(|_| storage("tag length"))?;
-        if !hash::tags_equal(&expected, &tag) {
-            return Err(Error::Storage(
-                "key store tag mismatch: wrong key or damaged file".into(),
-            ));
+        if !hash::tags_equal(&kalyna::cmac(&self.k_mac, body)?, tag) {
+            return Err(storage("key store tag mismatch: wrong key or damaged file"));
         }
-        let iv: [u8; IV_LEN] = body[MAGIC.len()..MAGIC.len() + IV_LEN]
-            .try_into()
-            .map_err(|_| storage("iv length"))?;
-        let plain = Zeroizing::new(kalyna::cfb_decrypt(
-            &self.k_enc,
-            &iv,
-            &body[MAGIC.len() + IV_LEN..],
-        )?);
+
+        let plain = Zeroizing::new(kalyna::cfb_decrypt(&self.k_enc, iv, ciphertext)?);
         let mut entries = HashMap::new();
         let mut rest: &[u8] = &plain;
         while !rest.is_empty() {
@@ -128,7 +122,7 @@ impl FileStore {
         Ok(entries)
     }
 
-    fn encode(entries: &Entries, k_enc: &[u8; 32], k_mac: &[u8; 32]) -> Result<Vec<u8>> {
+    fn encode(&self, entries: &Entries) -> Result<Vec<u8>> {
         // sized once, so no reallocation leaves a copy of the secrets behind
         let size = entries.iter().map(|(id, s)| 4 + id.len() + s.len()).sum();
         let mut plain = Zeroizing::new(Vec::with_capacity(size));
@@ -138,49 +132,51 @@ impl FileStore {
             put(&mut plain, id)?;
             put(&mut plain, &entries[id])?;
         }
+
         let iv: [u8; IV_LEN] = drbg::random_array()?;
-        let ciphertext = kalyna::cfb_encrypt(k_enc, &iv, &plain)?;
+        let ciphertext = kalyna::cfb_encrypt(&self.k_enc, &iv, &plain)?;
         let mut out = Vec::with_capacity(MAGIC.len() + IV_LEN + ciphertext.len() + TAG_LEN);
         out.extend_from_slice(MAGIC);
         out.extend_from_slice(&iv);
         out.extend_from_slice(&ciphertext);
-        let tag = kalyna::cmac(k_mac, &out[MAGIC.len()..])?;
+        let tag = kalyna::cmac(&self.k_mac, &out[MAGIC.len()..])?;
         out.extend_from_slice(&tag);
         Ok(out)
     }
 
-    /// Writes `entries` to a temporary file next to `path` (owner-only), renames it into place
-    /// and syncs the directory; then they become the store's entries.
+    /// Writes `entries` to the file; then they become the store's entries.
     fn persist(&mut self, entries: Entries) -> Result<()> {
-        let bytes = Self::encode(&entries, &self.k_enc, &self.k_mac)?;
+        let bytes = self.encode(&entries)?;
         let tmp = sibling(&self.path, ".tmp");
-        let written = (|| {
-            let mut f = fs::OpenOptions::new()
-                .create(true)
-                .truncate(true)
-                .write(true)
-                .mode(0o600)
-                .open(&tmp)?;
-            f.write_all(&bytes)?;
-            f.sync_all()?;
-            fs::rename(&tmp, &self.path)?;
-            if let Some(dir) = self.path.parent() {
-                fs::File::open(if dir.as_os_str().is_empty() {
-                    Path::new(".")
-                } else {
-                    dir
-                })?
-                .sync_all()?;
-            }
-            Ok::<(), std::io::Error>(())
-        })();
-        if let Err(e) = written {
+        if let Err(e) = write_atomically(&tmp, &self.path, &bytes) {
             let _ = fs::remove_file(&tmp);
             return Err(storage(e));
         }
         self.entries = entries;
         Ok(())
     }
+}
+
+/// Writes `bytes` to `tmp` (owner-only), renames it to `path` and syncs the directory.
+fn write_atomically(tmp: &Path, path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut f = fs::OpenOptions::new()
+        .create(true)
+        .truncate(true)
+        .write(true)
+        .mode(0o600)
+        .open(tmp)?;
+    f.write_all(bytes)?;
+    f.sync_all()?;
+    fs::rename(tmp, path)?;
+    if let Some(dir) = path.parent() {
+        let dir = if dir.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            dir
+        };
+        fs::File::open(dir)?.sync_all()?;
+    }
+    Ok(())
 }
 
 fn put(out: &mut Vec<u8>, field: &[u8]) -> Result<()> {
@@ -191,15 +187,10 @@ fn put(out: &mut Vec<u8>, field: &[u8]) -> Result<()> {
 }
 
 fn take(input: &[u8]) -> Result<(&[u8], &[u8])> {
-    if input.len() < 2 {
-        return Err(Error::Storage("key store record truncated".into()));
-    }
-    let len = u16::from_be_bytes([input[0], input[1]]) as usize;
-    let rest = &input[2..];
-    if rest.len() < len {
-        return Err(Error::Storage("key store record truncated".into()));
-    }
-    Ok(rest.split_at(len))
+    let truncated = || storage("key store record truncated");
+    let (len, rest) = input.split_first_chunk::<2>().ok_or_else(truncated)?;
+    rest.split_at_checked(u16::from_be_bytes(*len) as usize)
+        .ok_or_else(truncated)
 }
 
 impl SecretStore for FileStore {

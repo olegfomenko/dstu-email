@@ -1,48 +1,22 @@
 package ua.messenger.ca
 
 import java.io.File
-import java.nio.file.Files
-import ua.messenger.protocol.CertPair
 import ua.messenger.protocol.KeyStore
 import ua.messenger.protocol.RevocationReason
 import ua.messenger.protocol.RevokedEntry
 import ua.messenger.protocol.certificateInfo
-import ua.messenger.protocol.certificateRequest
 import ua.messenger.protocol.createCaRoot
-import ua.messenger.protocol.decodeUploadCertificatesResponse
 import ua.messenger.protocol.decodeUploadCrlResponse
 import ua.messenger.protocol.FfiException
-import ua.messenger.protocol.encKeyBinding
-import ua.messenger.protocol.encodeUploadCertificates
-import ua.messenger.protocol.generateUserKeys
 import ua.messenger.protocol.issueCrl
-import ua.messenger.protocol.issuePair
 import ua.messenger.protocol.nowSeconds
-import ua.messenger.protocol.popAnswer
-import ua.messenger.protocol.popCheck
-import ua.messenger.protocol.popStart
-import ua.messenger.protocol.tokenInit
-import ua.messenger.protocol.tokens
-import ua.messenger.protocol.UserKeysInfo
-import ua.messenger.protocol.Validity
 import ua.messenger.protocol.userIdText
 import ua.messenger.protocol.validityForDays
 
-/** The token's PKCS #11 library: beside libprotocol in a packaged app, else the vendored one. */
-val SISP11: String = System.getProperty("compose.application.resources.dir")?.let { File(it, "libsisp11.dylib").path }
-    ?: System.getProperty("sisp11.path") ?: "libsisp11.dylib"
-
 /**
- * Held around every use of [SISP11]: each call loads and finalizes the library, and two at once
- * (the token check polling while an enrolment starts) would finalize it under the other.
- */
-val TOKEN_LOCK = Any()
-
-/**
- * The CA role of 5.3 and 5.4 in local mode over the protocol bricks: `CA_root` and its key in the
- * CA folder with the server's TLS certificate, enrolment that drives both the CA's and the new
- * user's key store in one process, CRLs complete with every revocation so far, and the two uploads
- * of transport rule 6.
+ * The CA role of 5.4 in local mode over the protocol bricks: `CA_root` and its key in the CA folder
+ * with the server's TLS certificate, and CRLs complete with every revocation so far. The enrolment
+ * of 5.3 (invitations, review, issuance) comes with the apps stage of the redesign.
  */
 class CaService private constructor(val dir: File, private val store: KeyStore, val state: CaState) {
     companion object {
@@ -131,111 +105,6 @@ class CaService private constructor(val dir: File, private val store: KeyStore, 
     fun backup(to: File) = copyFiles(BACKUP_FILES + listOfNotNull(CRL_FILE.takeIf { File(dir, it).exists() }), dir, to)
 
     /**
-     * 5.3.2, both sides in this process: keys into a new store under a wrapping key derived from
-     * `passphrase`, request and key binding verified, the pair issued, the proof of possession run;
-     * then the identity file written to `out`. The CA keeps no copy of the user's keys.
-     */
-    fun enroll(out: File, passphrase: String, displayName: String, days: Int): IssuedUser {
-        val server = state.server ?: error("connect to the server first")
-        // the CA keeps no copy of a user's keys, so an identity file is never overwritten
-        require(!out.exists()) { "${out.absolutePath} exists; choose another name" }
-        val kdf = Kdf.new()
-        val userKey = kdf.key(passphrase)
-        val validity = validityForDays(days.toUInt())
-        val work = Files.createTempDirectory("enrol").toFile()
-        try {
-            val (keys, pair) = KeyStore.open(File(work, KEYS_FILE).path, userKey).use { userStore ->
-                val keys = generateUserKeys(userStore)
-                val csr = certificateRequest(userStore, keys, displayName)
-                val binding = encKeyBinding(userStore, keys, nowSeconds())
-                val pair = issuePair(store, rootDer, keyId, csr, binding, validity)
-                val pop = popStart(store, pair.certEnc)
-                val answer = popAnswer(userStore, keys, pop.envelope)
-                check(popCheck(pop.challenge, answer)) { "proof of possession failed" }
-                keys to pair
-            }
-            return handOver(work, out, keys, pair, validity, displayName, server, userKey, kdf, token = null)
-        } finally {
-            work.deleteRecursively()
-        }
-    }
-
-    /**
-     * 5.3.2 onto the one token plugged in: its PINs set, which wipes it, keys generated and request
-     * and key binding signed on it, the pair issued, the proof of possession run with it, both
-     * certificates stored on it; then the handover file (the profile, no keys) written to `out`.
-     * `step` hears each of these six steps as it starts.
-     */
-    fun enrollToken(
-        out: File,
-        soPin: String,
-        newSoPin: String,
-        pin: String,
-        displayName: String,
-        days: Int,
-        step: (Int) -> Unit,
-    ): IssuedUser = synchronized(TOKEN_LOCK) {
-        val server = state.server ?: error("connect to the server first")
-        require(!out.exists()) { "${out.absolutePath} exists; choose another name" }
-        val serial = tokens(SISP11).singleOrNull()?.serial ?: error("plug in exactly one token")
-        val validity = validityForDays(days.toUInt())
-        step(0)
-        tokenInit(SISP11, soPin, newSoPin, pin)
-        val (keys, pair) = KeyStore.token(SISP11, pin).use { token ->
-            step(1)
-            val keys = generateUserKeys(token)
-            step(2)
-            val csr = certificateRequest(token, keys, displayName)
-            val binding = encKeyBinding(token, keys, nowSeconds())
-            step(3)
-            val pair = issuePair(store, rootDer, keyId, csr, binding, validity)
-            step(4)
-            val pop = popStart(store, pair.certEnc)
-            check(popCheck(pop.challenge, popAnswer(token, keys, pop.envelope))) { "proof of possession failed" }
-            step(5)
-            token.storeCertificate(pair.certSig)
-            token.storeCertificate(pair.certEnc)
-            keys to pair
-        }
-        val work = Files.createTempDirectory("enrol").toFile()
-        try {
-            handOver(work, out, keys, pair, validity, displayName, server, null, null, serial)
-        } finally {
-            work.deleteRecursively()
-        }
-    }
-
-    /** The profile and identity file of a new pair, written from `work`, and its register entry. */
-    private fun handOver(
-        work: File,
-        out: File,
-        keys: UserKeysInfo,
-        pair: CertPair,
-        validity: Validity,
-        displayName: String,
-        server: Server,
-        wrappingKey: ByteArray?,
-        kdf: Kdf?,
-        token: String?,
-    ): IssuedUser {
-        val userId = userIdText(keys.userId)
-        Profile(userId, pair.certSig.toHexString(), pair.certEnc.toHexString(), rootDer.toHexString(), server, state.serverName)
-            .save(work)
-        writeIdentityFile(work, out, wrappingKey, kdf)
-        val issued = IssuedUser(
-            userId = userId,
-            displayName = displayName,
-            serialSig = certificateInfo(pair.certSig).serial.toHexString(),
-            serialEnc = certificateInfo(pair.certEnc).serial.toHexString(),
-            notAfter = validity.notAfter.toLong(),
-            token = token,
-        )
-        state.issued.add(issued)
-        state.save(dir)
-        return issued
-    }
-
-    /**
      * 5.4: both certificates of each user go on the list; the next CRL, complete, as DER. The state
      * changes only once the CRL is signed; a user already revoked adds nothing.
      */
@@ -265,22 +134,12 @@ class CaService private constructor(val dir: File, private val store: KeyStore, 
 
     private fun http(): Http = http ?: Http(state.server ?: error("no server configured")).also { http = it }
 
-    /** *CA upload certificates* for the pair in the identity file `file`, issued and not revoked. */
-    fun uploadPair(file: File) {
-        val profile = readIdentityProfile(file)
-        val user = state.issued.find { it.userId == profile.userId } ?: error("this CA did not issue ${file.name}")
-        check(!user.revoked) { "${user.displayName} is revoked" }
-        val body = encodeUploadCertificates(profile.certSig.hexToByteArray(), profile.certEnc.hexToByteArray())
-        val listed = decodeUploadCertificatesResponse(caUpload { http().postDer("/v1/ca/certificates", body) })
-        check(userIdText(listed) == profile.userId) { "the server listed another UserID" }
-    }
-
     /** The last CRL signed, if any. */
     fun storedCrl(): ByteArray? = File(dir, CRL_FILE).takeIf { it.exists() }?.readBytes()
 
     /** *CA upload CRL*; the users the server removed, as base32 text. */
     fun uploadCrl(crl: ByteArray): List<String> {
-        val result = decodeUploadCrlResponse(caUpload { http().postDer("/v1/ca/crl", crl) })
+        val result = decodeUploadCrlResponse(caUpload { http().postDer("/v1/crl", crl) })
         state.crlUploaded = maxOf(state.crlUploaded, result.crlNumber.toLong())
         state.save(dir)
         return result.removed.map { userIdText(it) }

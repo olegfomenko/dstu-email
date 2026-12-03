@@ -2,17 +2,6 @@
 //! (`docs/spec_v0.1.md` 5.2). Every call opens its own logged-in session and closes it on return,
 //! so session objects (ephemeral keys, KEKs, CEKs) never outlive the call.
 
-use crate::cms::kdf::UKM_LEN;
-use crate::error::{Error, Result};
-use crate::keys::backend::{KeyBackend, KeyUsage};
-use crate::keys::point_from_bytes;
-use crate::keys::token::cryptoki::{
-    ECDH1DeriveParams, Library, CKD_KUPYNA256_KDF, CKK_DSTU4145, CKK_KALYNA_BLOCK256, CKM_DSTU4145,
-    CKM_DSTU4145_ECDH_COFACTOR_DERIVE, CKM_DSTU4145_KEY_PAIR_GEN, CKM_KALYNA_WRAP,
-};
-use crate::pki::algs::DSTU4145_CURVE_M257_PB;
-use crate::pki::cert::{Certificate, Kind};
-use crate::{key_id, KeyId, WrappedCEK, CEK};
 use cryptoki::mechanism::vendor_defined::VendorDefinedMechanism;
 use cryptoki::mechanism::{Mechanism, MechanismType};
 use cryptoki::object::{
@@ -25,7 +14,21 @@ use der::asn1::OctetString;
 use der::{Decode, Encode};
 use uapkic::dstu4145::{CompressedPoint, Curve257, Signature};
 
-// Constants (key, cert and data labels)
+use crate::asn1;
+use crate::cms::kdf::UKM_LEN;
+use crate::error::{Error, Result};
+use crate::keys::backend::{KeyBackend, KeyUsage};
+use crate::keys::token::cryptoki::{
+    first, mechanism, ECDH1DeriveParams, Library, CKD_KUPYNA256_KDF, CKK_DSTU4145,
+    CKK_KALYNA_BLOCK256, CKM_DSTU4145, CKM_DSTU4145_ECDH_COFACTOR_DERIVE,
+    CKM_DSTU4145_KEY_PAIR_GEN, CKM_KALYNA_WRAP,
+};
+use crate::pki::algs::DSTU4145_CURVE_M257_PB;
+use crate::pki::cert::{Certificate, Kind};
+use crate::{key_id, KeyId, WrappedCEK, CEK};
+
+/// The labels of our objects: the signing and the encryption key pair with its certificate, and
+/// the ephemeral pair of `wrap_cek`.
 const LABEL_SIG: &str = "mail-sig";
 const LABEL_ENC: &str = "mail-enc";
 const LABEL_EPH: &str = "mail-eph";
@@ -69,12 +72,11 @@ impl TokenBackend {
         Ok(!self.library.0.get_slots_with_token()?.is_empty())
     }
 
-    /// Prepares a token for enrolment as the security officer (5.3.2): replaces the SO PIN and sets
-    /// the user PIN, which also wipes every object the user had. The manufacturer initialized the
-    /// SO account once for the token's life, so `C_InitToken` is not used, and the token lets the
-    /// SO create no objects: the CA certificate and the server details travel in a file of their
-    /// own. Any failure of enrolment is handled by running this again from the start; once
-    /// `set_pin` has succeeded, `so_old_pin` of that run is the new SO PIN.
+    /// Prepares a token for enrolment as the security officer (5.2.2, 5.3.1): replaces the SO PIN
+    /// and sets the user PIN, which also wipes every object the user had. No keys: the user's app
+    /// generates them (5.3.4). The manufacturer initialized the SO account once for the token's
+    /// life, so `C_InitToken` is not used. Any failure is handled by running this again from the
+    /// start; once `set_pin` has succeeded, `so_old_pin` of that run is the new SO PIN.
     pub fn token_init(
         path: String,
         so_old_pin: String,
@@ -82,18 +84,14 @@ impl TokenBackend {
         user_new_pin: String,
     ) -> Result<()> {
         let library = Library::load(path)?;
-
-        let slots = library.0.get_slots_with_token()?;
-        if slots.len() != 1 {
-            return Err(Error::Storage("invalid number of slots".to_string()));
-        }
+        let slot = library.only_slot()?;
 
         let so_old_pin = AuthPin::new(so_old_pin.into());
         let so_new_pin = AuthPin::new(so_new_pin.into());
         let user_new_pin = AuthPin::new(user_new_pin.into());
 
         // Resets pin codes
-        let session = library.0.open_rw_session(slots[0])?;
+        let session = library.0.open_rw_session(slot)?;
         session.login(UserType::So, Some(&so_old_pin))?;
         session.set_pin(&so_old_pin, &so_new_pin)?; // set for current user (So)
         session.init_pin(&user_new_pin)?; // new user PIN + wipe of all user objects
@@ -103,12 +101,7 @@ impl TokenBackend {
 
     /// A read-write session on the only token present, logged in as the user.
     fn open_session(&self) -> Result<Session> {
-        let slots = self.library.0.get_slots_with_token()?;
-        if slots.len() != 1 {
-            return Err(Error::Storage("invalid number of slots".to_string()));
-        }
-
-        let session = self.library.0.open_rw_session(slots[0])?;
+        let session = self.library.0.open_rw_session(self.library.only_slot()?)?;
         session.login(UserType::User, Some(&self.user_pin))?;
         Ok(session)
     }
@@ -146,6 +139,21 @@ impl TokenBackend {
         Ok(())
     }
 
+    /// Whether any object carries our labels (`mail-sig`, `mail-enc`): keys or certificates left
+    /// from an earlier enrolment (5.3.4).
+    pub fn has_user_keys(&self) -> Result<bool> {
+        let session = self.open_session()?;
+        for label in [LABEL_SIG, LABEL_ENC] {
+            if !session
+                .find_objects(&[Attribute::Label(label.into())])?
+                .is_empty()
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// The user's signing (`is_sig`) or encryption certificate: its `CKA_ID` and DER (5.2.15).
     /// Found by our label, so other applications' certificates on the token are never read.
     pub fn certificate(&self, is_sig: bool) -> Result<(KeyId, Vec<u8>)> {
@@ -160,50 +168,52 @@ impl TokenBackend {
             Attribute::Label(label.into()),
         ];
 
-        let certs = session.find_objects(&cert_template)?;
-        if certs.is_empty() {
-            return Err(Error::Storage("no certs found".to_string()));
-        }
-
+        let cert = first(&session, &cert_template)?
+            .ok_or_else(|| Error::Storage("no certs found".to_string()))?;
         Ok((
-            Self::get_id_by_object(&session, certs[0])?,
-            Self::get_value_by_object(&session, certs[0])?,
+            Self::id_of(&session, cert)?,
+            Self::value_of(&session, cert)?,
         ))
     }
 
     /// The compressed point of a public key, from `CKA_EC_POINT` (`04 21 ‖ P`, 5.2.6).
-    fn get_pubkey_by_object(session: &Session, object: ObjectHandle) -> Result<CompressedPoint> {
+    fn point_of(session: &Session, object: ObjectHandle) -> Result<CompressedPoint> {
         let values = session.get_attributes(object, &[AttributeType::EcPoint])?;
-
-        let Some(Attribute::EcPoint(point_bytes)) = values.into_iter().next() else {
+        let Some(Attribute::EcPoint(point)) = values.into_iter().next() else {
             return Err(Error::Storage("invalid public key".to_string()));
         };
-
-        point_from_bytes(point_bytes.as_slice())
+        asn1::fixed(&OctetString::from_der(&point)?, "EC point length")
     }
 
     /// `CKA_VALUE` of an object: a certificate's DER, data, or a readable secret key.
-    fn get_value_by_object(session: &Session, object: ObjectHandle) -> Result<Vec<u8>> {
+    fn value_of(session: &Session, object: ObjectHandle) -> Result<Vec<u8>> {
         let values = session.get_attributes(object, &[AttributeType::Value])?;
-
-        let Some(Attribute::Value(point_bytes)) = values.into_iter().next() else {
+        let Some(Attribute::Value(value)) = values.into_iter().next() else {
             return Err(Error::Storage("invalid object value".to_string()));
         };
-
-        Ok(point_bytes)
+        Ok(value)
     }
 
     /// `CKA_ID` of an object; for ours it is the 32-byte SKI of the key pair.
-    fn get_id_by_object(session: &Session, object: ObjectHandle) -> Result<KeyId> {
+    fn id_of(session: &Session, object: ObjectHandle) -> Result<KeyId> {
         let values = session.get_attributes(object, &[AttributeType::Id])?;
-
-        let Some(Attribute::Id(id_bytes)) = values.into_iter().next() else {
-            return Err(Error::Storage("invalid object value".to_string()));
+        let Some(Attribute::Id(id)) = values.into_iter().next() else {
+            return Err(Error::Storage("invalid object id".to_string()));
         };
-
-        id_bytes
-            .try_into()
+        id.try_into()
             .map_err(|_| Error::Storage("invalid id".to_string()))
+    }
+
+    /// A DSTU 4145 key pair made on the token from these templates, and the point of its public
+    /// key.
+    fn generate_pair(
+        session: &Session,
+        public: &[Attribute],
+        private: &[Attribute],
+    ) -> Result<(ObjectHandle, ObjectHandle, CompressedPoint)> {
+        let (public, private) =
+            session.generate_key_pair(&mechanism(CKM_DSTU4145_KEY_PAIR_GEN)?, public, private)?;
+        Ok((public, private, Self::point_of(session, public)?))
     }
 
     /// Puts the host-made CEK on the token as a session key so the token can wrap it (5.2.11). Not
@@ -220,8 +230,7 @@ impl TokenBackend {
             Attribute::Decrypt(false),
         ];
 
-        let object = session.create_object(&cek_template)?;
-        Ok(object)
+        Ok(session.create_object(&cek_template)?)
     }
 
     /// The KEK of 5.2.9: cofactor DH between `private` and the peer's `point`, then the Kupyna-256
@@ -256,9 +265,7 @@ impl TokenBackend {
             Some(&ecdh_params),
         ));
 
-        let kek = session.derive_key(&ecdh_mech, private, &kek_template)?;
-
-        Ok(kek)
+        Ok(session.derive_key(&ecdh_mech, private, &kek_template)?)
     }
 
     /// Destroys every object labelled `mail-eph`: an ephemeral pair an interrupted `wrap_cek` left.
@@ -275,10 +282,9 @@ impl KeyBackend for TokenBackend {
     fn generate(&mut self, usage: KeyUsage) -> Result<(KeyId, CompressedPoint)> {
         let session = self.open_session()?;
 
-        let (is_sig, is_enc, label) = if usage == KeyUsage::Sign {
-            (true, false, LABEL_SIG)
-        } else {
-            (false, true, LABEL_ENC)
+        let (is_sig, label) = match usage {
+            KeyUsage::Sign => (true, LABEL_SIG),
+            KeyUsage::Derive => (false, LABEL_ENC),
         };
 
         let pub_key_template = vec![
@@ -302,48 +308,35 @@ impl KeyBackend for TokenBackend {
             Attribute::Sensitive(true),
             Attribute::Extractable(false),
             Attribute::Sign(is_sig),
-            Attribute::Derive(is_enc),
+            Attribute::Derive(!is_sig),
             Attribute::Decrypt(false),
             Attribute::Unwrap(false),
             Attribute::Label(label.into()),
         ];
 
-        let (public, private) = session.generate_key_pair(
-            &Mechanism::VendorDefined(VendorDefinedMechanism::new::<()>(
-                MechanismType::new_vendor_defined(CKM_DSTU4145_KEY_PAIR_GEN)?,
-                None,
-            )),
-            &pub_key_template,
-            &priv_key_template,
-        )?;
-
-        let compressed = Self::get_pubkey_by_object(&session, public)?;
-        let ski = key_id(&compressed)?;
-
-        session.update_attributes(public, &[Attribute::Id(ski.as_slice().to_vec())])?;
-
-        session.update_attributes(private, &[Attribute::Id(ski.as_slice().to_vec())])?;
-
-        Ok((ski, compressed))
+        let (public, private, point) =
+            Self::generate_pair(&session, &pub_key_template, &priv_key_template)?;
+        let ski = key_id(&point)?;
+        for object in [public, private] {
+            session.update_attributes(object, &[Attribute::Id(ski.to_vec())])?;
+        }
+        Ok((ski, point))
     }
 
     /// The point of the public key with this ID (5.2.5, 5.2.6).
     fn public_point(&self, id: &KeyId) -> Result<Option<CompressedPoint>> {
         let session = self.open_session()?;
 
-        let objects = session.find_objects(&[
-            Attribute::Class(ObjectClass::PUBLIC_KEY),
-            Attribute::Token(true),
-            Attribute::Private(false),
-            Attribute::Id(id.to_vec()),
-        ])?;
-
-        if objects.is_empty() {
-            return Ok(None);
-        }
-
-        let compressed = Self::get_pubkey_by_object(&session, objects[0])?;
-        Ok(Some(compressed))
+        let public = first(
+            &session,
+            &[
+                Attribute::Class(ObjectClass::PUBLIC_KEY),
+                Attribute::Token(true),
+                Attribute::Private(false),
+                Attribute::Id(id.to_vec()),
+            ],
+        )?;
+        public.map(|p| Self::point_of(&session, p)).transpose()
     }
 
     /// Removes every token object with this ID: the key pair and the certificate stored for it.
@@ -365,31 +358,23 @@ impl KeyBackend for TokenBackend {
     fn sign(&mut self, id: &KeyId, digest: &[u8; 32]) -> Result<Signature> {
         let session = self.open_session()?;
 
-        let objects = session.find_objects(&[
-            Attribute::Class(ObjectClass::PRIVATE_KEY),
-            Attribute::KeyType(KeyType::new_vendor_defined(CKK_DSTU4145)?),
-            Attribute::Token(true),
-            Attribute::Private(true),
-            Attribute::Sensitive(true),
-            Attribute::Extractable(false),
-            Attribute::Sign(true),
-            Attribute::Id(id.to_vec()),
-        ])?;
+        let key = first(
+            &session,
+            &[
+                Attribute::Class(ObjectClass::PRIVATE_KEY),
+                Attribute::KeyType(KeyType::new_vendor_defined(CKK_DSTU4145)?),
+                Attribute::Token(true),
+                Attribute::Private(true),
+                Attribute::Sensitive(true),
+                Attribute::Extractable(false),
+                Attribute::Sign(true),
+                Attribute::Id(id.to_vec()),
+            ],
+        )?
+        .ok_or(Error::UnknownKey)?;
 
-        if objects.is_empty() {
-            return Err(Error::Storage("unknown key_id".to_string()));
-        }
-
-        let signature = session.sign(
-            &Mechanism::VendorDefined(VendorDefinedMechanism::new::<()>(
-                MechanismType::new_vendor_defined(CKM_DSTU4145)?,
-                None,
-            )),
-            objects[0],
-            digest,
-        )?;
-
-        signature
+        session
+            .sign(&mechanism(CKM_DSTU4145)?, key, digest)?
             .try_into()
             .map_err(|_| Error::Profile("invalid signature size"))
     }
@@ -430,30 +415,14 @@ impl KeyBackend for TokenBackend {
             Attribute::Derive(true),
         ];
 
-        let (e_pub_obj, e_prv_obj) = session.generate_key_pair(
-            &Mechanism::VendorDefined(VendorDefinedMechanism::new::<()>(
-                MechanismType::new_vendor_defined(CKM_DSTU4145_KEY_PAIR_GEN)?,
-                None,
-            )),
-            &pub_key_template,
-            &priv_key_template,
-        )?;
-
-        let originator = Self::get_pubkey_by_object(&session, e_pub_obj)?;
+        let (e_pub_obj, e_prv_obj, originator) =
+            Self::generate_pair(&session, &pub_key_template, &priv_key_template)?;
         let mut wrapped = Vec::with_capacity(recipients.len());
 
         for peer in recipients {
             let kek_obj = Self::derive_kek(&session, e_prv_obj, ukm, peer, true)?;
 
-            let wrap = session.wrap_key(
-                &Mechanism::VendorDefined(VendorDefinedMechanism::new::<()>(
-                    MechanismType::new_vendor_defined(CKM_KALYNA_WRAP)?,
-                    None,
-                )),
-                kek_obj,
-                cek_obj,
-            )?;
-
+            let wrap = session.wrap_key(&mechanism(CKM_KALYNA_WRAP)?, kek_obj, cek_obj)?;
             wrapped.push(
                 wrap.try_into()
                     .map_err(|_| Error::Profile("invalid wrapped CEK size"))?,
@@ -477,26 +446,27 @@ impl KeyBackend for TokenBackend {
     ) -> Result<CEK> {
         let session = self.open_session()?;
 
-        let objects = session.find_objects(&[
-            Attribute::Class(ObjectClass::PRIVATE_KEY),
-            Attribute::KeyType(KeyType::new_vendor_defined(CKK_DSTU4145)?),
-            Attribute::Token(true),
-            Attribute::Private(true),
-            Attribute::Sensitive(true),
-            Attribute::Extractable(false),
-            // no `Sign(false)`: the token stores CKA_SIGN = TRUE on a key generated with
-            // `Sign(false)` and `Derive(true)` (DIAMOND 2000, firmware 8.5), so it never matches
-            Attribute::Derive(true),
-            Attribute::Decrypt(false),
-            Attribute::Unwrap(false),
-            Attribute::Id(id.to_vec()),
-        ])?;
+        let key = first(
+            &session,
+            &[
+                Attribute::Class(ObjectClass::PRIVATE_KEY),
+                Attribute::KeyType(KeyType::new_vendor_defined(CKK_DSTU4145)?),
+                Attribute::Token(true),
+                Attribute::Private(true),
+                Attribute::Sensitive(true),
+                Attribute::Extractable(false),
+                // no `Sign(false)`: the token stores CKA_SIGN = TRUE on a key generated with
+                // `Sign(false)` and `Derive(true)` (DIAMOND 2000, firmware 8.5), so it never
+                // matches
+                Attribute::Derive(true),
+                Attribute::Decrypt(false),
+                Attribute::Unwrap(false),
+                Attribute::Id(id.to_vec()),
+            ],
+        )?
+        .ok_or(Error::UnknownKey)?;
 
-        if objects.is_empty() {
-            return Err(Error::Storage("unknown key_id".to_string()));
-        }
-
-        let kek_obj = Self::derive_kek(&session, objects[0], ukm, originator, false)?;
+        let kek_obj = Self::derive_kek(&session, key, ukm, originator, false)?;
 
         let cek_template = vec![
             Attribute::Class(ObjectClass::SECRET_KEY),
@@ -509,18 +479,13 @@ impl KeyBackend for TokenBackend {
         ];
 
         let cek_obj = session.unwrap_key(
-            &Mechanism::VendorDefined(VendorDefinedMechanism::new::<()>(
-                MechanismType::new_vendor_defined(CKM_KALYNA_WRAP)?,
-                None,
-            )),
+            &mechanism(CKM_KALYNA_WRAP)?,
             kek_obj,
             wrapped,
             &cek_template,
         )?;
-
-        let cek = Self::get_value_by_object(&session, cek_obj)?;
-
-        cek.try_into()
+        Self::value_of(&session, cek_obj)?
+            .try_into()
             .map_err(|_| Error::Profile("invalid CEK size"))
     }
 
@@ -528,7 +493,6 @@ impl KeyBackend for TokenBackend {
     fn random(&mut self, n: usize) -> Result<Vec<u8>> {
         let n = u32::try_from(n).map_err(|_| Error::Profile("random length"))?;
         let session = self.open_session()?;
-        let res = session.generate_random_vec(n)?;
-        Ok(res)
+        Ok(session.generate_random_vec(n)?)
     }
 }

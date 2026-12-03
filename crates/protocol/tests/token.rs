@@ -5,7 +5,7 @@
 //! `cargo test -p protocol --test token -- --ignored`
 //!
 //! `TOKEN_LIB` defaults to the vendored `libsisp11.dylib`, `TOKEN_USER_PIN` to `12345678`. The SO
-//! PIN only moves between `000000` and `111111` and ends at `000000`.
+//! PIN only moves between `000000` and `111111` and ends at `111111`.
 
 use cryptoki::context::{CInitializeArgs, CInitializeFlags, Pkcs11};
 use cryptoki::error::{Error as Pkcs11Error, RvError};
@@ -14,12 +14,15 @@ use cryptoki::session::UserType;
 use cryptoki::types::AuthPin;
 use der::Encode;
 use protocol::cms::kdf::UKM_LEN;
+use protocol::cms::ContentInfo;
 use protocol::keys::backend::{KeyBackend, KeyUsage};
 use protocol::keys::soft::{MemoryStore, SoftBackend};
 use protocol::keys::token::backend::TokenBackend;
 use protocol::pki::cert::{self, Certificate, Kind, Request, TbsCertificate};
-use protocol::pki::registration::{Applicant, Pop, UserKeys};
-use protocol::{key_id, time, Error, KeyId};
+use protocol::pki::enrolment::ca::{self as ca_side, CaKey, Finished};
+use protocol::pki::enrolment::user::{self, UserKeys};
+use protocol::pki::enrolment::{Code, Invite};
+use protocol::{key_id, Error, KeyId};
 use uapkic::dstu4145::Curve257;
 
 const NOW: u64 = 1_800_000_000;
@@ -96,6 +99,19 @@ struct Ca {
     cert: Certificate,
 }
 
+/// An enrolment as the CA holds it.
+fn held<'a>(
+    code: &'a Code,
+    invite: &'a Invite,
+    messages: &'a [ContentInfo],
+) -> ca_side::Enrolment<'a> {
+    ca_side::Enrolment {
+        code,
+        invite,
+        messages,
+    }
+}
+
 fn new_ca() -> Ca {
     let mut backend = soft();
     let (key, point) = backend.generate(KeyUsage::Sign).unwrap();
@@ -127,11 +143,13 @@ fn token_backend_end_to_end() {
     let mut curve = Curve257::new().unwrap();
 
     // 5.3.2: the token is prepared
-    init(&lib, "111111", &pin);
+    init(&lib, "000000", &pin);
     let mut token = TokenBackend::new(lib.clone(), pin.clone()).unwrap();
 
-    // key pairs: IDs are the SKIs, points read back the same
+    // key pairs: IDs are the SKIs, points read back the same; a prepared token holds none of ours
+    assert!(!token.has_user_keys().unwrap());
     let keys = UserKeys::generate(&mut token).unwrap();
+    assert!(token.has_user_keys().unwrap());
     assert_eq!(key_id(&keys.sig_point).unwrap(), keys.sig_key);
     assert_eq!(key_id(&keys.enc_point).unwrap(), keys.enc_key);
     assert_eq!(
@@ -143,20 +161,71 @@ fn token_backend_end_to_end() {
         Some(keys.enc_point)
     );
 
-    // request and key binding signed on the token, verified in software: the signature layout
-    let request = keys.request(&mut token, "Token User").unwrap();
-    let (binding, binding_sig) = keys
-        .bind_enc_key(&mut token, time::generalized(NOW).unwrap())
-        .unwrap();
-    let applicant = Applicant::verify(&mut curve, &request, &binding, &binding_sig).unwrap();
-    let (cert_sig, cert_enc) = applicant
-        .issue(&mut ca.backend, &ca.cert, &ca.key, NOW - 60, NOW + YEAR)
-        .unwrap();
-
-    // proof of possession: sealed in software, opened on the token (derive, KDF, unwrap)
-    let (pop, envelope) = Pop::start(&mut ca.backend, &cert_enc).unwrap();
-    let answer = keys.answer_pop(&mut token, &curve, &envelope).unwrap();
-    pop.check(&answer).unwrap();
+    // 5.3.4 to 5.3.7: the requests signed on the token and checked in software, the challenge
+    // opened on the token (derive, KDF, unwrap), the pair issued and checked
+    let new = ca_side::invite(
+        &mut ca.backend,
+        CaKey {
+            cert: &ca.cert,
+            key: &ca.key,
+        },
+        "Token User",
+        365,
+        NOW + 3600,
+        NOW,
+    )
+    .unwrap();
+    let (first, exchange) = user::request(&mut token, &keys, &new.invite, &new.code, NOW).unwrap();
+    let (challenge, y) = ca_side::challenge(
+        &mut ca.backend,
+        &mut curve,
+        CaKey {
+            cert: &ca.cert,
+            key: &ca.key,
+        },
+        held(&new.code, &new.invite, std::slice::from_ref(&first)),
+        NOW,
+    )
+    .unwrap();
+    let (answer, exchange) = user::answer_challenge(
+        &mut token,
+        &mut curve,
+        &ca.cert,
+        &keys,
+        &[first.clone(), challenge.clone()],
+        &exchange,
+        NOW,
+    )
+    .unwrap();
+    let Finished::Issued {
+        cert_sig,
+        cert_enc,
+        response,
+    } = ca_side::finish(
+        &mut ca.backend,
+        &mut curve,
+        CaKey {
+            cert: &ca.cert,
+            key: &ca.key,
+        },
+        held(&new.code, &new.invite, &[first, challenge, answer]),
+        &y,
+        NOW,
+    )
+    .unwrap()
+    else {
+        panic!("not issued");
+    };
+    let (cert_sig, cert_enc) = (*cert_sig, *cert_enc);
+    user::read_certificates(
+        &mut curve,
+        &ca.cert,
+        &keys,
+        &new.invite,
+        &exchange,
+        &response,
+    )
+    .unwrap();
 
     // certificates stored and found again by kind
     let (sig_der, enc_der) = (cert_sig.to_der().unwrap(), cert_enc.to_der().unwrap());
@@ -215,8 +284,8 @@ fn token_backend_end_to_end() {
     assert!(token.sign(&keys.sig_key, &[1u8; 32]).is_err());
     drop(token);
 
-    // re-initialization wipes what the enrolment left
-    init(&lib, "000000", &pin);
+    // re-initialization wipes what the enrolment left, and leaves the SO PIN at 111111
+    init(&lib, "111111", &pin);
     let token = TokenBackend::new(lib, pin).unwrap();
     assert_eq!(token.public_point(&keys.enc_key).unwrap(), None);
     assert!(token.certificate(false).is_err());

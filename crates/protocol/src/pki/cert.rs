@@ -1,14 +1,12 @@
 //! The certificate profile of 4.2: the profile's own `Certificate` type, inspection of a received
 //! certificate against every row of the profile table, signature verification, validity in time,
-//! and the builder the CA uses to issue `Cert_sig`, `Cert_enc` and its own `CA_root` (5.3.2).
+//! and the builder the CA uses to issue `Cert_sig`, `Cert_enc` and its own `CA_root` (4.5, 5.3.7).
 //! Names, validity, serial numbers and extensions are x509-cert's types. Nothing is cached: every
 //! function that needs the CA validates the CA certificate it is given.
 
-use crate::keys::backend::KeyBackend;
-use crate::keys::point;
 use const_oid::AssociatedOid;
 use der::asn1::{Any, BitString, ObjectIdentifier, OctetString};
-use der::{Encode, Sequence, ValueOrd};
+use der::{Sequence, ValueOrd};
 use spki::{
     AlgorithmIdentifierOwned as AlgorithmIdentifier,
     SubjectPublicKeyInfoOwned as SubjectPublicKeyInfo,
@@ -19,15 +17,17 @@ use x509_cert::certificate::Version;
 use x509_cert::ext::pkix::{
     AuthorityKeyIdentifier, BasicConstraints, KeyUsage, KeyUsages, SubjectKeyIdentifier,
 };
-use x509_cert::ext::Extensions;
+use x509_cert::ext::{Extension, Extensions};
 use x509_cert::name::{Name, RdnSequence, RelativeDistinguishedName};
 use x509_cert::serial_number::SerialNumber;
 use x509_cert::time::Validity;
 
+use crate::asn1;
 use crate::error::{require, Error, Result};
-use crate::keys::{self, KeyId, UserId};
-use crate::time::UnixSeconds;
-use crate::{pki::algs, pki::ext, pki::sig};
+use crate::keys::backend::KeyBackend;
+use crate::keys::{self, point, KeyId, UserId};
+use crate::pki::{algs, ext, sig};
+use crate::time::{self, UnixSeconds};
 
 /// `Certificate` of 4.2. The profile's own type: `version` and `extensions` are required, the
 /// unique identifier fields of RFC 5280 are not declared and so are refused.
@@ -135,17 +135,22 @@ impl Certificate {
         keys::key_id(&self.point()?)
     }
 
+    /// `UserID` of the certificate's key (4.4): the user's identity for a `Cert_sig`.
+    pub fn user_id(&self) -> Result<UserId> {
+        keys::user_id(&self.tbs_certificate.subject_public_key_info)
+    }
+
     /// The user identity in the subject (4.2); an error for a CA subject.
     pub fn user_subject(&self) -> Result<UserSubject> {
         user_subject(&self.tbs_certificate.subject)
     }
 
     pub fn not_before(&self) -> UnixSeconds {
-        crate::time::from_x509(&self.tbs_certificate.validity.not_before)
+        time::from_x509(&self.tbs_certificate.validity.not_before)
     }
 
     pub fn not_after(&self) -> UnixSeconds {
-        crate::time::from_x509(&self.tbs_certificate.validity.not_after)
+        time::from_x509(&self.tbs_certificate.validity.not_after)
     }
 
     /// `notBefore ≤ now ≤ notAfter` (4.6: an expired certificate is not valid).
@@ -165,57 +170,12 @@ impl Certificate {
             (1..=17).contains(&tbs.serial_number.as_bytes().len()),
             "serialNumber length",
         )?;
-        algs::expect(
-            &tbs.signature,
-            &algs::signature(),
-            "tbsCertificate.signature",
-        )?;
-        algs::expect(
-            &self.signature_algorithm,
-            &algs::signature(),
-            "signatureAlgorithm",
-        )?;
+        algs::expect_signature(&tbs.signature, "tbsCertificate.signature")?;
+        algs::expect_signature(&self.signature_algorithm, "signatureAlgorithm")?;
 
         let point = self.point()?;
         point::validate(curve, &point)?;
-        let ski = keys::key_id(&point)?;
-
-        let exts = &tbs.extensions;
-        ext::only(
-            exts,
-            &[
-                BasicConstraints::OID,
-                KeyUsage::OID,
-                SubjectKeyIdentifier::OID,
-                AuthorityKeyIdentifier::OID,
-            ],
-        )?;
-        ext::criticality(
-            exts,
-            &[
-                (BasicConstraints::OID, true),
-                (KeyUsage::OID, true),
-                (SubjectKeyIdentifier::OID, false),
-                (AuthorityKeyIdentifier::OID, false),
-            ],
-        )?;
-        let basic: BasicConstraints = ext::get(exts)?;
-        let usage: KeyUsage = ext::get(exts)?;
-        let subject_key_id: SubjectKeyIdentifier = ext::get(exts)?;
-        require(
-            subject_key_id.0.as_bytes() == ski,
-            "subjectKeyIdentifier value",
-        )?;
-        let authority_key_id: Option<AuthorityKeyIdentifier> = ext::find(exts)?;
-
-        let kind = Kind::detect(&basic, &usage)?;
-        require(
-            authority_key_id.is_some() == kind.profile().aki,
-            "authorityKeyIdentifier presence",
-        )?;
-        if let Some(aki) = authority_key_id {
-            authority_key_id_value(aki)?;
-        }
+        let kind = kind_from_extensions(&tbs.extensions, &keys::key_id(&point)?)?;
 
         match kind {
             Kind::Ca => {
@@ -242,9 +202,7 @@ impl Certificate {
         curve: &mut Curve257,
         issuer_point: &CompressedPoint,
     ) -> Result<()> {
-        let tbs = self.tbs_certificate.to_der()?;
-        let signature = sig::from_bit_string(&self.signature)?;
-        sig::verify(curve, issuer_point, &tbs, &signature)
+        sig::verify_bit_string(curve, issuer_point, &self.tbs_certificate, &self.signature)
     }
 
     /// Full validation of `CA_root`: profile, self-signature, time.
@@ -303,7 +261,50 @@ pub(crate) fn authority_key_id_value(aki: AuthorityKeyIdentifier) -> Result<KeyI
     let id = aki.key_identifier.ok_or(Error::Profile(
         "authorityKeyIdentifier.keyIdentifier absent",
     ))?;
-    keys::fixed(&id, "authorityKeyIdentifier length")
+    asn1::fixed(&id, "authorityKeyIdentifier length")
+}
+
+/// The extensions of the profile table (4.2): only the four allowed, each with its criticality,
+/// `subjectKeyIdentifier` equal to `ski`, and `authorityKeyIdentifier` present as the row of the
+/// kind says. Returns the kind `basicConstraints` and `keyUsage` identify.
+fn kind_from_extensions(exts: &Extensions, ski: &KeyId) -> Result<Kind> {
+    ext::only(
+        exts,
+        &[
+            BasicConstraints::OID,
+            KeyUsage::OID,
+            SubjectKeyIdentifier::OID,
+            AuthorityKeyIdentifier::OID,
+        ],
+    )?;
+    ext::criticality(
+        exts,
+        &[
+            (BasicConstraints::OID, true),
+            (KeyUsage::OID, true),
+            (SubjectKeyIdentifier::OID, false),
+            (AuthorityKeyIdentifier::OID, false),
+        ],
+    )?;
+
+    let basic: BasicConstraints = ext::get(exts)?;
+    let usage: KeyUsage = ext::get(exts)?;
+    let subject_key_id: SubjectKeyIdentifier = ext::get(exts)?;
+    require(
+        subject_key_id.0.as_bytes() == ski,
+        "subjectKeyIdentifier value",
+    )?;
+
+    let kind = Kind::detect(&basic, &usage)?;
+    let authority_key_id: Option<AuthorityKeyIdentifier> = ext::find(exts)?;
+    require(
+        authority_key_id.is_some() == kind.profile().aki,
+        "authorityKeyIdentifier presence",
+    )?;
+    if let Some(aki) = authority_key_id {
+        authority_key_id_value(aki)?;
+    }
+    Ok(kind)
 }
 
 /// The single UTF8String attribute `attr` of a name that has exactly one attribute.
@@ -336,30 +337,55 @@ pub(crate) fn user_subject(name: &Name) -> Result<UserSubject> {
     })
 }
 
-// ---- Building (the CA side, 5.3.2) ----
+// ---- Building (the CA side, 4.5, 5.3.7) ----
 
-fn utf8_attribute(attr: ObjectIdentifier, value: &str) -> Result<RelativeDistinguishedName> {
-    let mut rdn = RelativeDistinguishedName::default();
-    rdn.insert(AttributeTypeAndValue {
-        oid: attr,
-        value: Any::encode_from(&String::from(value))?,
-    })?;
-    Ok(rdn)
+/// A name of one UTF8String attribute per RDN, in the order given.
+fn name(rdns: &[(ObjectIdentifier, &str)]) -> Result<Name> {
+    let mut seq = RdnSequence::default();
+    for (oid, value) in rdns {
+        let mut rdn = RelativeDistinguishedName::default();
+        rdn.insert(AttributeTypeAndValue {
+            oid: *oid,
+            value: Any::encode_from(&String::from(*value))?,
+        })?;
+        seq.push(rdn);
+    }
+    Ok(Name::hazmat_from_rdn_sequence(seq))
 }
 
 /// `UID=<UserID base32>, CN=<display name>`, as two RDNs in that order.
 pub fn user_name(user_id: &UserId, display_name: &str) -> Result<Name> {
-    let mut seq = RdnSequence::default();
-    seq.push(utf8_attribute(algs::UID, &keys::user_id_text(user_id))?);
-    seq.push(utf8_attribute(algs::CN, display_name)?);
-    Ok(Name::hazmat_from_rdn_sequence(seq))
+    name(&[
+        (algs::UID, &keys::user_id_text(user_id)),
+        (algs::CN, display_name),
+    ])
 }
 
 /// `CN=<common name>`, for the CA.
 pub fn ca_name(common_name: &str) -> Result<Name> {
-    let mut seq = RdnSequence::default();
-    seq.push(utf8_attribute(algs::CN, common_name)?);
-    Ok(Name::hazmat_from_rdn_sequence(seq))
+    name(&[(algs::CN, common_name)])
+}
+
+/// The `subjectKeyIdentifier` extension of `point` (4.3), non-critical: in every certificate and
+/// in both certification requests of the enrolment (5.3.4).
+pub fn ski_extension(point: &CompressedPoint) -> Result<Extension> {
+    ext::make(
+        false,
+        &SubjectKeyIdentifier(OctetString::new(keys::key_id(point)?.as_slice())?),
+    )
+}
+
+/// The `authorityKeyIdentifier` extension with `keyIdentifier = ski` only, non-critical: in user
+/// certificates (4.2) and in the CRL (5.4).
+pub(crate) fn aki_extension(ski: &KeyId) -> Result<Extension> {
+    ext::make(
+        false,
+        &AuthorityKeyIdentifier {
+            key_identifier: Some(OctetString::new(ski.as_slice())?),
+            authority_cert_issuer: None,
+            authority_cert_serial_number: None,
+        },
+    )
 }
 
 /// What a certificate is issued for.
@@ -379,25 +405,14 @@ pub struct Request<'a> {
 impl TbsCertificate {
     /// The `tbsCertificate` of the profile table (4.2) for `request`.
     pub fn build(request: &Request<'_>) -> Result<TbsCertificate> {
-        let ski = keys::key_id(request.point)?;
         let Profile { basic, usage, aki } = request.kind.profile();
         let mut extensions = vec![
             ext::make(true, &basic)?,
             ext::make(true, &usage)?,
-            ext::make(
-                false,
-                &SubjectKeyIdentifier(OctetString::new(ski.as_slice())?),
-            )?,
+            ski_extension(request.point)?,
         ];
         if aki {
-            extensions.push(ext::make(
-                false,
-                &AuthorityKeyIdentifier {
-                    key_identifier: Some(OctetString::new(request.issuer_ski.as_slice())?),
-                    authority_cert_issuer: None,
-                    authority_cert_serial_number: None,
-                },
-            )?);
+            extensions.push(aki_extension(request.issuer_ski)?);
         }
         Ok(TbsCertificate {
             version: Version::V3,
@@ -405,8 +420,8 @@ impl TbsCertificate {
             signature: algs::signature(),
             issuer: request.issuer.clone(),
             validity: Validity::new(
-                crate::time::x509(request.not_before)?,
-                crate::time::x509(request.not_after)?,
+                time::x509(request.not_before)?,
+                time::x509(request.not_after)?,
             ),
             subject: request.subject.clone(),
             subject_public_key_info: keys::spki(request.point)?,
@@ -416,11 +431,11 @@ impl TbsCertificate {
 
     /// Signs this `tbsCertificate` with the CA key under `ca_key` (5.3.2, `Sign(H(TBSCert))`).
     pub fn issue(self, backend: &mut dyn KeyBackend, ca_key: &KeyId) -> Result<Certificate> {
-        let signature = sig::sign(backend, ca_key, &self.to_der()?)?;
+        let signature = sig::sign_bit_string(backend, ca_key, &self)?;
         Ok(Certificate {
             tbs_certificate: self,
             signature_algorithm: algs::signature(),
-            signature: sig::to_bit_string(&signature)?,
+            signature,
         })
     }
 }

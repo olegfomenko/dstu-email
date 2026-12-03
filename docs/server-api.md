@@ -47,6 +47,8 @@ that protocol.
 9. **Limits.** These are fixed for API v1 and are the same on every server:
     - DER body of *Submit message*: at most 1 MiB;
     - DER body of *CA upload CRL*: at most 4 MiB, since the CRL is complete with every revocation so far;
+    - DER body of *CA register invitation* and of the four operations that store a CMC message: at most 8 KiB, so
+      that one *Fetch enrolments* answer stays within a few MiB;
     - every other DER request body: at most 64 KiB;
     - blob: at most 64 MiB;
     - `OuterHeader.recipients`: at most 64 entries, and so at most 64 `UserID`s per *Lookup certificates*;
@@ -148,7 +150,7 @@ InviteBody ::= SEQUENCE {
   context       UTF8String,                 -- "MAIL-INVITE-v1"
   enrolmentId   EnrolmentID,                -- derived from the one-time code
   displayName   UTF8String,                 -- the CN of the certificates to be issued
-  validityDays  INTEGER (1..MAX),           -- validity of both certificates, in days from issuance
+  validityDays  INTEGER (1..4294967295),    -- validity of both certificates, in days from issuance
   expiresAt     GeneralizedTime }           -- at most T_invite (7 days) after signing
 
 CmcMessage ::= ContentInfo
@@ -362,7 +364,8 @@ RegisterInviteResponse ::= SEQUENCE {
 ```
 
 **Failures:** `400 invalid` when `context` is not `"MAIL-INVITE-v1"`, the signature does not verify with `CA_root`, or
-`expiresAt` is not after now and at most 7 days ahead, or `validityDays` is not positive; `409 duplicate` when
+`expiresAt` is not after now and at most 7 days and 5 minutes (the clock skew tolerance) ahead, `displayName` is empty,
+or `validityDays` is 0 (one outside 0 to 2^32 − 1 is not DER of the type: `400 rejected`); `409 duplicate` when
 `enrolmentId` is registered with a different invitation.
 
 **On success:** the invitation is stored with the time of registration. The same invitation registered again is answered
@@ -379,10 +382,12 @@ SubmitCertificationRequestsRequest ::= EnrolmentMessage    -- message: the PKIDa
 SubmitCertificationRequestsResponse ::= EnrolmentAck
 ```
 
-**Failures:** `400 rejected` when `message` is not a `SignedData` with `eContentType` `id-cct-PKIData`, or its
-`reqSequence` does not hold a `tcr` with body part 10 and a `crm` with `certReqId` 11, each with a public key of the
-certificate profile (protocol 4.2); `404 notFound` when no invitation is registered with `enrolmentId` or its
-`expiresAt` has passed; `409 duplicate` when a different `PKIData` is already stored for it.
+**Failures:** `400 rejected` when `message` is not a `SignedData` with `eContentType` `id-cct-PKIData` whose controls
+start with `transactionId` and `senderNonce` (so the CA can always answer it), or its `reqSequence` does not hold a
+`tcr` with body part 10 and a `crm` with `certReqId` 11, each with a public key of the certificate profile (protocol
+4.2); `404 notFound` when no invitation is registered with `enrolmentId` or its `expiresAt` has passed; `409 duplicate`
+when a different `PKIData` is already stored for it, or another enrolment already requested the same `PK_sig` (the same
+`UserID`).
 
 **On success:** the `PKIData` is stored as received, with the `UserID` of its `PK_sig` and the SKIs of both public keys
 (protocol 4.3, 4.4) for reading. The server checks neither the identity proof nor the signatures inside, which the CA
@@ -399,9 +404,10 @@ SubmitDecryptedChallengeRequest ::= EnrolmentMessage    -- message: the PKIData 
 SubmitDecryptedChallengeResponse ::= EnrolmentAck
 ```
 
-**Failures:** `400 rejected` when `message` is not a `SignedData` with `eContentType` `id-cct-PKIData`; `404 notFound`
-when no invitation is registered with `enrolmentId` or its `expiresAt` has passed; `409 duplicate` when the CA has not
-answered the certification requests yet, or a different `PKIData` is already stored as the decrypted challenge.
+**Failures:** `400 rejected` when `message` is not a `SignedData` with `eContentType` `id-cct-PKIData` whose controls
+start with `transactionId` and `senderNonce`; `404 notFound` when no invitation is registered with `enrolmentId` or its
+`expiresAt` has passed; `409 duplicate` when the CA has not answered the certification requests yet, or a different
+`PKIData` is already stored as the decrypted challenge.
 
 **On success:** the `PKIData` is stored as received. The server does not open the CA's answer, so after a rejection
 the `PKIData` is stored too and the CA leaves it unanswered. The same `PKIData` submitted again is answered 200.
@@ -430,8 +436,9 @@ Enrolment ::= SEQUENCE {
 **Failures:** `400 rejected` when `enrolmentIds` has a repeated value.
 
 An enrolment is returned after its invitation has expired too, so the user's app can recognize it. Nothing more is
-accepted for this enrollment (protocol 5.3.2). An even number of messages means the user's next `PKIData` is awaited, an
-odd number the CA's next `PKIResponse`.
+accepted for this enrollment (protocol 5.3.2). After the user's `PKIData` the CA's `PKIResponse` is awaited, and after
+the CA's challenge the user's; a refusal or the certificates end the enrolment, and a `PKIData` stored after a refusal
+is never answered.
 
 ### CA answer certification requests `POST /v1/enrolment/challenge`
 

@@ -1,6 +1,6 @@
 use der::{Decode, Encode};
 use protocol::api::types::*;
-use protocol::api::{ApiError, ApiErrorReason, Body, Caller, Endpoint, Error};
+use protocol::api::{ApiError, ApiErrorReason, BodyKind, Caller, Endpoint, Error};
 use protocol::auth::{SessionToken, SessionTokenBody};
 use protocol::keys::backend::{KeyBackend, KeyUsage};
 use protocol::keys::soft::{MemoryStore, SoftBackend};
@@ -41,6 +41,30 @@ fn every_request_and_response_round_trips_through_der() {
     round_trip(&UploadCrlResponse::new(7, &[[13u8; 32]]).unwrap());
     round_trip(&ApiError::recipient_unknown(&[[14u8; 32]]).unwrap());
     round_trip(&ApiError::blob_unknown(&[15u8; 16]).unwrap());
+    round_trip(&EnrolmentAck::new(&[16u8; 16]).unwrap());
+    let message = protocol::cms::ContentInfo {
+        content_type: protocol::pki::algs::ID_DATA,
+        content: der::asn1::Any::null(),
+    };
+    let m = EnrolmentMessage::new(&[17u8; 16], message).unwrap();
+    round_trip(&m);
+    assert_eq!(m.enrolment_id().unwrap(), [17u8; 16]);
+    round_trip(&FetchEnrolmentsRequest::new(&[[18u8; 16], [19u8; 16]]).unwrap());
+}
+
+#[test]
+fn fetch_enrolments_takes_one_to_one_hundred_distinct_ids() {
+    let ids: Vec<[u8; 16]> = (0..=100u8).map(|i| [i; 16]).collect();
+    assert!(FetchEnrolmentsRequest::new(&ids[..100])
+        .unwrap()
+        .check()
+        .is_ok());
+    for bad in [&ids[..0], &ids[..], &[[1u8; 16], [1u8; 16]][..]] {
+        assert!(matches!(
+            FetchEnrolmentsRequest::new(bad).unwrap().check(),
+            Err(Error::Rejected(_))
+        ));
+    }
 }
 
 #[test]
@@ -113,7 +137,7 @@ fn bearer_header_carries_the_session_token() {
 
 #[test]
 fn operations_table_matches_the_document() {
-    assert_eq!(Endpoint::ALL.len(), 10);
+    assert_eq!(Endpoint::ALL.len(), 16);
     assert_eq!(Endpoint::UploadBlob.method(), "PUT");
     assert!(Endpoint::ALL
         .iter()
@@ -123,9 +147,26 @@ fn operations_table_matches_the_document() {
     assert_eq!(Endpoint::SubmitAuthResponse.caller(), Caller::Anyone);
     assert_eq!(Endpoint::UploadCertificates.caller(), Caller::Ca);
     assert_eq!(Endpoint::UploadCrl.caller(), Caller::Ca);
+    for e in [
+        Endpoint::RegisterInvite,
+        Endpoint::AnswerCertificationRequests,
+        Endpoint::AnswerDecryptedChallenge,
+    ] {
+        assert_eq!(e.caller(), Caller::Ca);
+    }
+    for e in [
+        Endpoint::SubmitCertificationRequests,
+        Endpoint::SubmitDecryptedChallenge,
+        Endpoint::FetchEnrolments,
+    ] {
+        assert_eq!(e.caller(), Caller::Anyone);
+    }
+    let paths: std::collections::HashSet<_> = Endpoint::ALL.iter().map(|e| e.path()).collect();
+    assert_eq!(paths.len(), Endpoint::ALL.len());
+    assert!(!paths.iter().any(|p| p.starts_with("/v1/ca/")));
     assert_eq!(Endpoint::SubmitMessage.caller(), Caller::Session);
-    assert_eq!(Endpoint::UploadBlob.request_body(), Body::Blob);
-    assert_eq!(Endpoint::FetchBlob.response_body(), Body::Blob);
+    assert_eq!(Endpoint::UploadBlob.request_body(), BodyKind::Blob);
+    assert_eq!(Endpoint::FetchBlob.response_body(), BodyKind::Blob);
     assert_eq!(Endpoint::SubmitMessage.max_request_body(), 1 << 20);
     assert_eq!(Endpoint::UploadBlob.max_request_body(), 64 << 20);
     assert_eq!(Endpoint::ListMessages.max_request_body(), 64 << 10);

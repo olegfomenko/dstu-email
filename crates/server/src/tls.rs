@@ -2,6 +2,7 @@
 //! ALPN `h2` and `http/1.1`, no early data, and the RFC 9266 exporter value of each connection
 //! attached to its requests as [`ChannelBinding`].
 
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,7 +13,7 @@ use hyper_util::server::conn::auto::Builder;
 use hyper_util::service::TowerToHyperService;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::ServerConfig;
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
 use tokio_rustls::TlsAcceptor;
 
@@ -67,41 +68,47 @@ pub async fn serve(
                 continue;
             }
         };
-        let acceptor = acceptor.clone();
-        let router = router.clone();
+        let (acceptor, router) = (acceptor.clone(), router.clone());
         tokio::spawn(async move {
-            let _slot = slot;
-            let stream = match tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(tcp)).await {
-                Ok(Ok(stream)) => stream,
-                Ok(Err(e)) => return crate::log!("{} TLS handshake failed: {e}", peer.ip()),
-                Err(_) => return crate::log!("{} TLS handshake timed out", peer.ip()),
-            };
-            let mut cb = [0u8; 32];
-            if stream
-                .get_ref()
-                .1
-                .export_keying_material(&mut cb, TLS_EXPORTER_LABEL.as_bytes(), None)
-                .is_err()
-            {
-                return;
-            }
-            let service = router
-                .layer(Extension(ChannelBinding(cb)))
-                .layer(Extension(PeerIp(peer.ip())));
-            let mut builder = Builder::new(TokioExecutor::new());
-            builder
-                .http1()
-                .timer(TokioTimer::new())
-                .header_read_timeout(HANDSHAKE_TIMEOUT);
-            builder
-                .http2()
-                .timer(TokioTimer::new())
-                .max_concurrent_streams(MAX_STREAMS)
-                .keep_alive_interval(HANDSHAKE_TIMEOUT)
-                .keep_alive_timeout(HANDSHAKE_TIMEOUT);
-            let _ = builder
-                .serve_connection(TokioIo::new(stream), TowerToHyperService::new(service))
-                .await;
+            serve_connection(acceptor, router, tcp, peer).await;
+            drop(slot);
         });
     }
+}
+
+/// One connection: TLS handshake, exporter value, then HTTP with the router and the connection's
+/// [`ChannelBinding`] until the client goes away.
+async fn serve_connection(acceptor: TlsAcceptor, router: Router, tcp: TcpStream, peer: SocketAddr) {
+    let stream = match tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(tcp)).await {
+        Ok(Ok(stream)) => stream,
+        Ok(Err(e)) => return crate::log!("{} TLS handshake failed: {e}", peer.ip()),
+        Err(_) => return crate::log!("{} TLS handshake timed out", peer.ip()),
+    };
+    let mut cb = [0u8; 32];
+    if stream
+        .get_ref()
+        .1
+        .export_keying_material(&mut cb, TLS_EXPORTER_LABEL.as_bytes(), None)
+        .is_err()
+    {
+        return;
+    }
+
+    let service = router
+        .layer(Extension(ChannelBinding(cb)))
+        .layer(Extension(PeerIp(peer.ip())));
+    let mut builder = Builder::new(TokioExecutor::new());
+    builder
+        .http1()
+        .timer(TokioTimer::new())
+        .header_read_timeout(HANDSHAKE_TIMEOUT);
+    builder
+        .http2()
+        .timer(TokioTimer::new())
+        .max_concurrent_streams(MAX_STREAMS)
+        .keep_alive_interval(HANDSHAKE_TIMEOUT)
+        .keep_alive_timeout(HANDSHAKE_TIMEOUT);
+    let _ = builder
+        .serve_connection(TokioIo::new(stream), TowerToHyperService::new(service))
+        .await;
 }

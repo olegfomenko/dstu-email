@@ -72,8 +72,8 @@ erDiagram
         bytea invite "Invite DER as registered"
         bigint expires_at "InviteBody.expiresAt; every enrolment message accepted only before it"
         text display_name "InviteBody.displayName"
-        int validity_days "InviteBody.validityDays; CHECK > 0"
-        bytea user_id "UserID of PK_sig in the certification requests; NULL until submitted"
+        bigint validity_days "InviteBody.validityDays; CHECK > 0"
+        bytea user_id UK "UserID of PK_sig in the certification requests; NULL until submitted"
         bytea ski_sig "SKI of PK_sig in the certification requests; NULL until submitted"
         bytea ski_enc "SKI of PK_enc in the certification requests; NULL until submitted"
         bytea certification_request "PKIData with the certification requests; NULL until submitted"
@@ -150,10 +150,11 @@ and blobs in one statement.
   a retry and is answered as the first was. Rows are kept for good, finished or not, as the record of every enrolment.
   No row refers to `users`: the pair is listed only by *CA upload certificates*. `display_name`, `validity_days` and
   `expires_at` repeat the fields of the stored invitation, and `user_id` (4.4), `ski_sig` and `ski_enc` (4.3) are
-  computed from the two public keys of the certification requests when they are stored, so the table can be read
-  without decoding DER and an enrolment joined to its user by `user_id` once the pair is listed. `registered_at` and
-  `updated_at` show when the enrolment started and last moved. They are copies for reading: every answer is built
-  from the stored DER, and the keys behind the SKIs are only those requested, not yet proven by the CA.
+  computed from the two public keys of the certification requests when they are stored, so the table can be read without
+  decoding DER and an enrolment joined to its user by `user_id` once the pair is listed. `user_id` is unique, so one key
+  pair is requested under one invitation only (`409 duplicate`). `registered_at` and `updated_at` show when the
+  enrolment started and last moved. They are copies for reading: every answer is built from the stored DER, and the keys
+  behind the SKIs are only those requested, not yet proven by the CA.
 
 ## Lifetimes
 

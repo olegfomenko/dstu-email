@@ -1,12 +1,14 @@
 //! What the server keeps, in Postgres over `sqlx`: one statement per function. Each function takes
-//! the executor it runs on, the pool for a read on its own or a transaction from [`Store::begin_tx`] for a
-//! write operation, and reports what the statement found or did. The decisions of the API
-//! document's failure lines are made by the handlers from those results. Uniqueness is decided by
-//! the primary keys (`INSERT … ON CONFLICT DO NOTHING` reports whether the row went in), not by
-//! locks; the one row that is read before it is written, a declared blob, is row-locked. Expired
-//! rows are swept by [`delete_expired`], housekeeping the server runs periodically; no decision depends on
-//! when it last ran, since every read filters on TTL and a stale message row counts as absent.
+//! the executor it runs on, the pool for a read on its own or a transaction from
+//! [`Store::begin_tx`] for a write operation, and reports what the statement found or did. The
+//! decisions of the API document's failure lines are made by the handlers from those results.
+//! Uniqueness is decided by the primary keys (`INSERT … ON CONFLICT DO NOTHING` reports whether
+//! the row went in), not by locks; the one row that is read before it is written, a declared blob,
+//! is row-locked. Expired rows are swept by [`delete_expired`], housekeeping the server runs
+//! periodically; no decision depends on when it last ran, since every read filters on TTL and a
+//! stale message row counts as absent.
 
+mod enrolments;
 mod types;
 
 use der::{Decode, Encode};
@@ -17,6 +19,10 @@ use protocol::time::{UnixSeconds, TTL_SECS};
 use sqlx::postgres::{PgPool, PgPoolOptions, PgRow, PgTransaction};
 use sqlx::{PgExecutor, Row};
 
+pub use enrolments::{
+    get_enrolment, get_enrolments, insert_invite, set_message, EnrolmentRow, NewInvite, Requested,
+    SetOutcome, Step,
+};
 pub use types::{
     MailboxItem, MessageRow, NewMessage, StoreError, StoreResult, UserRecord, UserRow, T_DUP,
 };
@@ -35,7 +41,7 @@ impl Store {
     }
 
     /// The executor for a read outside a transaction.
-    pub fn get_pool(&self) -> &PgPool {
+    pub fn pool(&self) -> &PgPool {
         &self.pool
     }
 
@@ -50,42 +56,44 @@ impl Store {
 pub async fn delete_expired(db: &PgPool, now: UnixSeconds) -> StoreResult<()> {
     // compared with a constant, so the indexes on the times serve the scans
     sqlx::query("DELETE FROM messages WHERE submitted_at <= $1")
-        .bind(secs(now.saturating_sub(T_DUP)))
+        .bind(to_db(now.saturating_sub(T_DUP)))
         .execute(db)
         .await?;
     sqlx::query("DELETE FROM nonces WHERE issued_at <= $1")
-        .bind(secs(now.saturating_sub(CHALLENGE_VALIDITY_SECS)))
+        .bind(to_db(now.saturating_sub(CHALLENGE_VALIDITY_SECS)))
         .execute(db)
         .await?;
     Ok(())
 }
 
-fn secs(t: UnixSeconds) -> i64 {
-    i64::try_from(t).unwrap_or(i64::MAX)
+/// A `BIGINT` value: times, cursors and CRL numbers; saturates at `i64::MAX`.
+fn to_db(v: u64) -> i64 {
+    i64::try_from(v).unwrap_or(i64::MAX)
 }
 
-fn unsecs(t: i64) -> UnixSeconds {
-    u64::try_from(t).unwrap_or(0)
+/// A `BIGINT` column as unsigned.
+fn get_u64(r: &PgRow, col: &str) -> StoreResult<u64> {
+    Ok(u64::try_from(r.try_get::<i64, _>(col)?).unwrap_or(0))
 }
 
-fn id32(bytes: Vec<u8>) -> StoreResult<[u8; 32]> {
-    bytes
+/// A fixed-length id column.
+fn get_id<const N: usize>(r: &PgRow, col: &str) -> StoreResult<[u8; N]> {
+    r.try_get::<Vec<u8>, _>(col)?
         .try_into()
-        .map_err(|_| StoreError("32-byte id expected".into()))
+        .map_err(|_| StoreError(format!("{col}: {N} bytes expected")))
 }
 
-fn id16(bytes: Vec<u8>) -> StoreResult<[u8; 16]> {
-    bytes
-        .try_into()
-        .map_err(|_| StoreError("16-byte id expected".into()))
-}
-
-fn record(row: &PgRow) -> StoreResult<UserRecord> {
+fn user_record(r: &PgRow) -> StoreResult<UserRecord> {
     Ok(UserRecord {
-        cert_sig: Certificate::from_der(&row.try_get::<Vec<u8>, _>("cert_sig")?)?,
-        cert_enc: Certificate::from_der(&row.try_get::<Vec<u8>, _>("cert_enc")?)?,
-        display_name: row.try_get("display_name")?,
+        cert_sig: Certificate::from_der(&r.try_get::<Vec<u8>, _>("cert_sig")?)?,
+        cert_enc: Certificate::from_der(&r.try_get::<Vec<u8>, _>("cert_enc")?)?,
+        display_name: r.try_get("display_name")?,
     })
+}
+
+/// A certificate's serial number as a CRL lists it.
+pub fn serial(c: &Certificate) -> Vec<u8> {
+    c.tbs_certificate.serial_number.as_bytes().to_vec()
 }
 
 // ---- directory (4.6, 5.4)
@@ -101,12 +109,15 @@ pub async fn get_user_row(db: impl PgExecutor<'_>, id: &UserId) -> StoreResult<O
     row.as_ref()
         .map(|r| {
             Ok(UserRow {
-                record: record(r)?,
+                record: user_record(r)?,
                 revoked: r.try_get::<Option<i64>, _>("revoked_by")?.is_some(),
             })
         })
         .transpose()
 }
+
+/// A listed user (4.6): not removed by a CRL and both certificates unexpired; binds `$2` now.
+const LISTED: &str = "revoked_by IS NULL AND not_after > $2";
 
 /// The listed user at `now`; `None` when absent, removed by a CRL or expired (4.6).
 pub async fn get_listed_user(
@@ -114,15 +125,14 @@ pub async fn get_listed_user(
     id: &UserId,
     now: UnixSeconds,
 ) -> StoreResult<Option<UserRecord>> {
-    let row = sqlx::query(
-        "SELECT cert_sig, cert_enc, display_name FROM users \
-         WHERE user_id = $1 AND revoked_by IS NULL AND not_after > $2",
-    )
+    let row = sqlx::query(&format!(
+        "SELECT cert_sig, cert_enc, display_name FROM users WHERE user_id = $1 AND {LISTED}"
+    ))
     .bind(id.as_slice())
-    .bind(secs(now))
+    .bind(to_db(now))
     .fetch_optional(db)
     .await?;
-    row.as_ref().map(record).transpose()
+    row.as_ref().map(user_record).transpose()
 }
 
 /// Whether the user is listed at `now`, without reading the pair.
@@ -131,11 +141,11 @@ pub async fn is_listed(
     id: &UserId,
     now: UnixSeconds,
 ) -> StoreResult<bool> {
-    let row = sqlx::query(
-        "SELECT 1 FROM users WHERE user_id = $1 AND revoked_by IS NULL AND not_after > $2",
-    )
+    let row = sqlx::query(&format!(
+        "SELECT 1 FROM users WHERE user_id = $1 AND {LISTED}"
+    ))
     .bind(id.as_slice())
-    .bind(secs(now))
+    .bind(to_db(now))
     .fetch_optional(db)
     .await?;
     Ok(row.is_some())
@@ -150,29 +160,28 @@ pub async fn is_serial_revoked(db: impl PgExecutor<'_>, serials: &[Vec<u8>]) -> 
     Ok(row.is_some())
 }
 
-/// Lists the user; `false` when a row for the id already exists.
+/// Lists the user with the serials, `Cert_enc` SKI and earlier `notAfter` of the pair; `false`
+/// when a row for the id already exists.
 pub async fn insert_user(
     db: impl PgExecutor<'_>,
     id: &UserId,
     record: &UserRecord,
-    serials: &[Vec<u8>; 2],
-    ski_enc: &[u8],
 ) -> StoreResult<bool> {
+    let (sig, enc) = (&record.cert_sig, &record.cert_enc);
+    let ski_enc = enc.ski().map_err(|e| StoreError(e.to_string()))?;
     let done = sqlx::query(
         "INSERT INTO users \
          (user_id, cert_sig, cert_enc, display_name, serial_sig, serial_enc, ski_enc, not_after) \
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT DO NOTHING",
     )
     .bind(id.as_slice())
-    .bind(record.cert_sig.to_der()?)
-    .bind(record.cert_enc.to_der()?)
+    .bind(sig.to_der()?)
+    .bind(enc.to_der()?)
     .bind(&record.display_name)
-    .bind(&serials[0])
-    .bind(&serials[1])
-    .bind(ski_enc)
-    .bind(secs(
-        record.cert_sig.not_after().min(record.cert_enc.not_after()),
-    ))
+    .bind(serial(sig))
+    .bind(serial(enc))
+    .bind(ski_enc.as_slice())
+    .bind(to_db(sig.not_after().min(enc.not_after())))
     .execute(db)
     .await?;
     Ok(done.rows_affected() == 1)
@@ -185,23 +194,16 @@ pub async fn get_enc_skis(
     ids: &[UserId],
     now: UnixSeconds,
 ) -> StoreResult<Vec<(UserId, Vec<u8>)>> {
-    let ids: Vec<Vec<u8>> = ids.iter().map(|id| id.to_vec()).collect();
-    let rows = sqlx::query(
-        "SELECT user_id, ski_enc FROM users \
-         WHERE user_id = ANY($1) AND revoked_by IS NULL AND not_after > $2",
-    )
+    let ids: Vec<&[u8]> = ids.iter().map(|id| id.as_slice()).collect();
+    let rows = sqlx::query(&format!(
+        "SELECT user_id, ski_enc FROM users WHERE user_id = ANY($1) AND {LISTED}"
+    ))
     .bind(&ids)
-    .bind(secs(now))
+    .bind(to_db(now))
     .fetch_all(db)
     .await?;
     rows.iter()
-        .map(|r| {
-            let id: Vec<u8> = r.try_get("user_id")?;
-            let id: UserId = id
-                .try_into()
-                .map_err(|_| StoreError("user_id length".into()))?;
-            Ok((id, r.try_get("ski_enc")?))
-        })
+        .map(|r| Ok((get_id(r, "user_id")?, r.try_get("ski_enc")?)))
         .collect()
 }
 
@@ -232,8 +234,8 @@ pub async fn insert_crl(
         "INSERT INTO crls (number, applied_at) SELECT $1, $2 \
          WHERE NOT EXISTS (SELECT 1 FROM crls WHERE number >= $1)",
     )
-    .bind(secs(number))
-    .bind(secs(now))
+    .bind(to_db(number))
+    .bind(to_db(now))
     .execute(db)
     .await?;
     Ok(done.rows_affected() == 1)
@@ -251,12 +253,10 @@ pub async fn revoke_users(
          AND (serial_sig = ANY($1) OR serial_enc = ANY($1)) RETURNING user_id",
     )
     .bind(serials)
-    .bind(secs(number))
+    .bind(to_db(number))
     .fetch_all(db)
     .await?;
-    rows.iter()
-        .map(|r| id32(r.try_get::<Vec<u8>, _>("user_id")?))
-        .collect()
+    rows.iter().map(|r| get_id(r, "user_id")).collect()
 }
 
 /// Records the serials of CRL `number`; a serial already recorded keeps its first CRL.
@@ -270,7 +270,7 @@ pub async fn insert_revoked_serials(
          SELECT s, $2 FROM UNNEST($1::bytea[]) AS s ON CONFLICT DO NOTHING",
     )
     .bind(serials)
-    .bind(secs(number))
+    .bind(to_db(number))
     .execute(db)
     .await?;
     Ok(())
@@ -287,7 +287,7 @@ pub async fn insert_nonce(
     sqlx::query("INSERT INTO nonces (nonce, user_id, issued_at) VALUES ($1, $2, $3)")
         .bind(nonce.as_slice())
         .bind(user.as_slice())
-        .bind(secs(issued_at))
+        .bind(to_db(issued_at))
         .execute(db)
         .await?;
     Ok(())
@@ -302,13 +302,9 @@ pub async fn take_nonce(
         .bind(nonce.as_slice())
         .fetch_optional(db)
         .await?;
-    match row {
-        None => Ok(None),
-        Some(r) => Ok(Some((
-            id32(r.try_get::<Vec<u8>, _>("user_id")?)?,
-            unsecs(r.try_get::<i64, _>("issued_at")?),
-        ))),
-    }
+    row.as_ref()
+        .map(|r| Ok((get_id(r, "user_id")?, get_u64(r, "issued_at")?)))
+        .transpose()
 }
 
 // ---- messages (5.6, 5.7)
@@ -330,14 +326,15 @@ pub async fn get_message(
     .bind(id.as_slice())
     .fetch_optional(db)
     .await?;
-    match row {
-        None => Ok(None),
-        Some(r) => Ok(Some(MessageRow {
-            submitter: id32(r.try_get::<Vec<u8>, _>("submitter")?)?,
-            body_hash: id32(r.try_get::<Vec<u8>, _>("body_hash")?)?,
-            submitted_at: unsecs(r.try_get::<i64, _>("submitted_at")?),
-        })),
-    }
+    row.as_ref()
+        .map(|r| {
+            Ok(MessageRow {
+                submitter: get_id(r, "submitter")?,
+                body_hash: get_id(r, "body_hash")?,
+                submitted_at: get_u64(r, "submitted_at")?,
+            })
+        })
+        .transpose()
 }
 
 /// Stores the message row; `false` when the id is taken.
@@ -350,7 +347,7 @@ pub async fn insert_message(db: impl PgExecutor<'_>, m: &NewMessage) -> StoreRes
     .bind(m.submitter.as_slice())
     .bind(&m.body)
     .bind(m.body_hash.as_slice())
-    .bind(secs(m.submitted_at))
+    .bind(to_db(m.submitted_at))
     .execute(db)
     .await?;
     Ok(done.rows_affected() == 1)
@@ -383,10 +380,10 @@ pub async fn stored_bytes(
          FROM messages m WHERE m.submitter = $1 AND m.submitted_at > $2",
     )
     .bind(user.as_slice())
-    .bind(secs(now.saturating_sub(TTL_SECS)))
+    .bind(to_db(now.saturating_sub(TTL_SECS)))
     .fetch_one(db)
     .await?;
-    Ok(unsecs(row.try_get::<i64, _>("total")?))
+    get_u64(&row, "total")
 }
 
 /// Removes a message with its recipients and blobs.
@@ -449,17 +446,13 @@ pub async fn get_blob_for_upload(
     )
     .bind(blob_id.as_slice())
     .bind(submitter.as_slice())
-    .bind(secs(TTL_SECS))
-    .bind(secs(now))
+    .bind(to_db(TTL_SECS))
+    .bind(to_db(now))
     .fetch_optional(db)
     .await?;
-    row.map(|r| {
-        Ok((
-            id16(r.try_get::<Vec<u8>, _>("message_id")?)?,
-            r.try_get::<Option<Vec<u8>>, _>("data")?,
-        ))
-    })
-    .transpose()
+    row.as_ref()
+        .map(|r| Ok((get_id(r, "message_id")?, r.try_get("data")?)))
+        .transpose()
 }
 
 pub async fn set_blob_data(
@@ -488,10 +481,10 @@ pub async fn get_mailbox(
         "SELECT m.message_id, m.submitted_at, m.cursor FROM messages m \
          WHERE m.cursor > $1 AND {READABLE} ORDER BY m.cursor LIMIT $5"
     ))
-    .bind(secs(cursor))
+    .bind(to_db(cursor))
     .bind(user.as_slice())
-    .bind(secs(TTL_SECS))
-    .bind(secs(now))
+    .bind(to_db(TTL_SECS))
+    .bind(to_db(now))
     .bind((limit + 1) as i64)
     .fetch_all(db)
     .await?;
@@ -499,9 +492,9 @@ pub async fn get_mailbox(
         .iter()
         .map(|r| {
             Ok(MailboxItem {
-                cursor: unsecs(r.try_get::<i64, _>("cursor")?),
-                message_id: id16(r.try_get::<Vec<u8>, _>("message_id")?)?,
-                submitted_at: unsecs(r.try_get::<i64, _>("submitted_at")?),
+                cursor: get_u64(r, "cursor")?,
+                message_id: get_id(r, "message_id")?,
+                submitted_at: get_u64(r, "submitted_at")?,
             })
         })
         .collect::<StoreResult<Vec<_>>>()?;
@@ -522,11 +515,11 @@ pub async fn get_message_body(
     ))
     .bind(id.as_slice())
     .bind(caller.as_slice())
-    .bind(secs(TTL_SECS))
-    .bind(secs(now))
+    .bind(to_db(TTL_SECS))
+    .bind(to_db(now))
     .fetch_optional(db)
     .await?;
-    Ok(row.map(|r| r.try_get::<Vec<u8>, _>("body")).transpose()?)
+    Ok(row.as_ref().map(|r| r.try_get("body")).transpose()?)
 }
 
 /// An uploaded blob of a visible, unexpired message that lists `caller`.
@@ -542,12 +535,9 @@ pub async fn get_blob(
     ))
     .bind(blob_id.as_slice())
     .bind(caller.as_slice())
-    .bind(secs(TTL_SECS))
-    .bind(secs(now))
+    .bind(to_db(TTL_SECS))
+    .bind(to_db(now))
     .fetch_optional(db)
     .await?;
-    Ok(row
-        .map(|r| r.try_get::<Option<Vec<u8>>, _>("data"))
-        .transpose()?
-        .flatten())
+    Ok(row.as_ref().map(|r| r.try_get("data")).transpose()?)
 }

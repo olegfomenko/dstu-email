@@ -17,22 +17,25 @@ import ua.messenger.protocol.Contact as Pair
 import ua.messenger.protocol.FfiException
 import ua.messenger.protocol.FileData
 import ua.messenger.protocol.KeyStore
-import ua.messenger.protocol.certificateRequest
+import ua.messenger.protocol.EnrolmentRecord
+import ua.messenger.protocol.answerChallenge
+import ua.messenger.protocol.challengeRequest
 import ua.messenger.protocol.composeMessage
 import ua.messenger.protocol.createCaRoot
 import ua.messenger.protocol.deriveWrappingKey
-import ua.messenger.protocol.encKeyBinding
+import ua.messenger.protocol.createInvite
 import ua.messenger.protocol.generateUserKeys
-import ua.messenger.protocol.issuePair
+import ua.messenger.protocol.finishEnrolment
 import ua.messenger.protocol.nowSeconds
 import ua.messenger.protocol.openAttachment
 import ua.messenger.protocol.openMessage
+import ua.messenger.protocol.requestCertificates
 import ua.messenger.protocol.profileTag
 import ua.messenger.protocol.randomWrappingKey
 import ua.messenger.protocol.userIdText
 import ua.messenger.protocol.validityForDays
 
-/** A CA in a temporary store that issues identity files as the CA app does. */
+/** A CA in a temporary store that issues identity files through the enrolment of 5.3. */
 class TestCa(dir: File) {
     private val store = KeyStore.open(File(dir, KEYS_FILE).path, randomWrappingKey())
     private val root = createCaRoot(store, "Test CA", validityForDays(30u))
@@ -45,10 +48,18 @@ class TestCa(dir: File) {
         val work = File(file.parentFile, file.name + ".d").apply { mkdirs() }
         val profile = KeyStore.open(File(work, KEYS_FILE).path, key).use { s ->
             val keys = generateUserKeys(s)
-            val pair = issuePair(
-                store, root.der, root.keyId, certificateRequest(s, keys, name),
-                encKeyBinding(s, keys, nowSeconds()), validityForDays(30u),
-            )
+            val now = nowSeconds()
+            // 5.3 with both sides in the test: invitation, requests, challenge, answer, issuance
+            // certificates for 7 days, within the test CA's 30
+            val invite = createInvite(store, root.der, root.keyId, name, 7u, now + 3600u, now)
+            fun record(vararg m: ByteArray) = EnrolmentRecord(invite.enrolmentId, invite.invite, m.toList())
+            val first = requestCertificates(s, keys, root.der, invite.code, invite.invite, now)
+            val challenge = challengeRequest(store, root.der, root.keyId, invite.code, record(first.message), now)
+            val second = answerChallenge(s, root.der, keys, record(first.message, challenge.response), first, now)
+            val pair = finishEnrolment(
+                store, root.der, root.keyId, invite.code, challenge.y,
+                record(first.message, challenge.response, second.message), now,
+            ).pair!!
             Profile(
                 userIdText(keys.userId), pair.certSig.toHexString(), pair.certEnc.toHexString(),
                 root.der.toHexString(), server, "mail.test",

@@ -30,6 +30,9 @@ pub const MAX_SUBMIT_MESSAGE_BODY: usize = 1 << 20;
 pub const MAX_CRL_BODY: usize = 4 << 20;
 /// Every other DER request body.
 pub const MAX_DER_BODY: usize = 64 << 10;
+/// DER body of *CA register invitation* and of the four operations that store a CMC message, so
+/// that a *Fetch enrolments* answer stays within a few MiB.
+pub const MAX_ENROLMENT_BODY: usize = 8 << 10;
 /// A blob.
 pub const MAX_BLOB: usize = 64 << 20;
 /// `OuterHeader.recipients`, and so the `UserID`s per *Lookup certificates*.
@@ -38,6 +41,8 @@ pub const MAX_RECIPIENTS: usize = 64;
 pub const MAX_BLOB_IDS: usize = 32;
 /// Entries per *List new messages* response.
 pub const MAX_LIST_ENTRIES: usize = 100;
+/// Enrolment IDs per *Fetch enrolments* request.
+pub const MAX_FETCH_ENROLMENTS: usize = 100;
 
 // ---- The operations table: method, path, caller and body kinds under `/v1` ----
 
@@ -54,7 +59,7 @@ pub enum Caller {
 
 /// What a request or response body is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Body {
+pub enum BodyKind {
     /// One DER value, `application/x-der`.
     Der,
     /// Blob bytes, `application/octet-stream`.
@@ -72,12 +77,18 @@ pub enum Endpoint {
     ListMessages,
     FetchMessage,
     FetchBlob,
+    RegisterInvite,
+    SubmitCertificationRequests,
+    SubmitDecryptedChallenge,
+    FetchEnrolments,
+    AnswerCertificationRequests,
+    AnswerDecryptedChallenge,
     UploadCertificates,
     UploadCrl,
 }
 
 impl Endpoint {
-    pub const ALL: [Endpoint; 10] = [
+    pub const ALL: [Endpoint; 16] = [
         Endpoint::GetChallenge,
         Endpoint::SubmitAuthResponse,
         Endpoint::LookupCertificates,
@@ -86,6 +97,12 @@ impl Endpoint {
         Endpoint::ListMessages,
         Endpoint::FetchMessage,
         Endpoint::FetchBlob,
+        Endpoint::RegisterInvite,
+        Endpoint::SubmitCertificationRequests,
+        Endpoint::SubmitDecryptedChallenge,
+        Endpoint::FetchEnrolments,
+        Endpoint::AnswerCertificationRequests,
+        Endpoint::AnswerDecryptedChallenge,
         Endpoint::UploadCertificates,
         Endpoint::UploadCrl,
     ];
@@ -108,8 +125,14 @@ impl Endpoint {
             Endpoint::ListMessages => "/v1/messages/list",
             Endpoint::FetchMessage => "/v1/messages/fetch",
             Endpoint::FetchBlob => "/v1/blobs/fetch",
-            Endpoint::UploadCertificates => "/v1/ca/certificates",
-            Endpoint::UploadCrl => "/v1/ca/crl",
+            Endpoint::RegisterInvite => "/v1/invites",
+            Endpoint::SubmitCertificationRequests => "/v1/enrolment/request",
+            Endpoint::SubmitDecryptedChallenge => "/v1/enrolment/pop",
+            Endpoint::FetchEnrolments => "/v1/enrolment/fetch",
+            Endpoint::AnswerCertificationRequests => "/v1/enrolment/challenge",
+            Endpoint::AnswerDecryptedChallenge => "/v1/enrolment/result",
+            Endpoint::UploadCertificates => "/v1/certificates",
+            Endpoint::UploadCrl => "/v1/crl",
         }
     }
 
@@ -142,23 +165,31 @@ impl Endpoint {
 
     pub fn caller(self) -> Caller {
         match self {
-            Endpoint::GetChallenge | Endpoint::SubmitAuthResponse => Caller::Anyone,
-            Endpoint::UploadCertificates | Endpoint::UploadCrl => Caller::Ca,
+            Endpoint::GetChallenge
+            | Endpoint::SubmitAuthResponse
+            | Endpoint::SubmitCertificationRequests
+            | Endpoint::SubmitDecryptedChallenge
+            | Endpoint::FetchEnrolments => Caller::Anyone,
+            Endpoint::RegisterInvite
+            | Endpoint::AnswerCertificationRequests
+            | Endpoint::AnswerDecryptedChallenge
+            | Endpoint::UploadCertificates
+            | Endpoint::UploadCrl => Caller::Ca,
             _ => Caller::Session,
         }
     }
 
-    pub fn request_body(self) -> Body {
+    pub fn request_body(self) -> BodyKind {
         match self {
-            Endpoint::UploadBlob => Body::Blob,
-            _ => Body::Der,
+            Endpoint::UploadBlob => BodyKind::Blob,
+            _ => BodyKind::Der,
         }
     }
 
-    pub fn response_body(self) -> Body {
+    pub fn response_body(self) -> BodyKind {
         match self {
-            Endpoint::FetchBlob => Body::Blob,
-            _ => Body::Der,
+            Endpoint::FetchBlob => BodyKind::Blob,
+            _ => BodyKind::Der,
         }
     }
 
@@ -168,6 +199,11 @@ impl Endpoint {
             Endpoint::SubmitMessage => self::MAX_SUBMIT_MESSAGE_BODY,
             Endpoint::UploadBlob => self::MAX_BLOB,
             Endpoint::UploadCrl => self::MAX_CRL_BODY,
+            Endpoint::RegisterInvite
+            | Endpoint::SubmitCertificationRequests
+            | Endpoint::SubmitDecryptedChallenge
+            | Endpoint::AnswerCertificationRequests
+            | Endpoint::AnswerDecryptedChallenge => self::MAX_ENROLMENT_BODY,
             _ => self::MAX_DER_BODY,
         }
     }

@@ -6,15 +6,17 @@ use protocol::api::types::{
     LookupCertificatesRequest, LookupCertificatesResponse, UploadCertificatesResponse,
     UploadCrlResponse, UserCertificates,
 };
-use protocol::pki::cert::Kind;
-use protocol::{keys, pki::crl};
-use uapkic::dstu4145::Curve257;
+use protocol::keys::UserId;
+use protocol::pki::cert::{Certificate, Kind};
+use protocol::pki::crl;
+use protocol::time::UnixSeconds;
 use x509_cert::crl::CertificateList;
 
+use super::curve;
 use crate::app::SharedState;
 use crate::error::{Fail, Result};
 use crate::http::{der_ok, Anonymous, Der, Session};
-use crate::store::{self, UserRecord};
+use crate::store::{self, serial, UserRecord};
 
 /// `POST /v1/certificates/lookup`. Failure: `400 rejected` on a repeated `userId`.
 pub async fn lookup(
@@ -26,7 +28,7 @@ pub async fn lookup(
     let now = state.now();
     let mut found = Vec::with_capacity(ids.len());
     for id in &ids {
-        if let Some(r) = store::get_listed_user(state.store.get_pool(), id, now).await? {
+        if let Some(r) = store::get_listed_user(state.store.pool(), id, now).await? {
             found.push(UserCertificates {
                 cert_sig: r.cert_sig,
                 cert_enc: r.cert_enc,
@@ -36,7 +38,7 @@ pub async fn lookup(
     der_ok(&LookupCertificatesResponse { found })
 }
 
-/// `POST /v1/ca/certificates`. Failures in order: `400 invalid`, `409 certificateRevoked`,
+/// `POST /v1/certificates`. Failures in order: `400 invalid`, `409 certificateRevoked`,
 /// `409 duplicate`. An upload of the pair already listed is answered like the first.
 pub async fn upload_certificates(
     _: Anonymous,
@@ -44,50 +46,21 @@ pub async fn upload_certificates(
     req: Der<UserCertificates>,
 ) -> Result<Response> {
     let pair = req.value;
-    let now = state.now();
-    let (user_id, display_name) = {
-        let mut curve = Curve257::new().map_err(|_| Fail::unknown_status())?;
-        pair.cert_sig
-            .validate_issued(&mut curve, Kind::UserSig, &state.ca_root, now)
-            .map_err(|_| Fail::invalid())?;
-        pair.cert_enc
-            .validate_issued(&mut curve, Kind::UserEnc, &state.ca_root, now)
-            .map_err(|_| Fail::invalid())?;
-        let subject = pair.cert_sig.user_subject().map_err(|_| Fail::invalid())?;
-        let user_id = keys::user_id(&pair.cert_sig.tbs_certificate.subject_public_key_info)
-            .map_err(|_| Fail::invalid())?;
-        if subject.user_id != user_id
-            || pair.cert_sig.tbs_certificate.subject != pair.cert_enc.tbs_certificate.subject
-        {
-            return Err(Fail::invalid());
-        }
-        (user_id, subject.display_name)
-    };
-    let serials = [
-        pair.cert_sig
-            .tbs_certificate
-            .serial_number
-            .as_bytes()
-            .to_vec(),
-        pair.cert_enc
-            .tbs_certificate
-            .serial_number
-            .as_bytes()
-            .to_vec(),
-    ];
-    let ski_enc = pair.cert_enc.ski()?;
+    let (user_id, display_name) = check_pair(&pair, &state.ca_root, state.now())?;
+    let serials = [serial(&pair.cert_sig), serial(&pair.cert_enc)];
     let record = UserRecord {
         cert_sig: pair.cert_sig,
         cert_enc: pair.cert_enc,
         display_name,
     };
+
     let mut tx = state.store.begin_tx().await?;
     // a CRL being applied finishes first, so its serials are seen here
     store::lock_directory(&mut *tx).await?;
     if store::is_serial_revoked(&mut *tx, &serials).await? {
         return Err(Fail::certificate_revoked());
     }
-    if !store::insert_user(&mut *tx, &user_id, &record, &serials, &ski_enc).await? {
+    if !store::insert_user(&mut *tx, &user_id, &record).await? {
         let existing = store::get_user_row(&mut *tx, &user_id)
             .await?
             .ok_or_else(Fail::unknown_status)?;
@@ -99,20 +72,43 @@ pub async fn upload_certificates(
         }
     }
     tx.commit().await?;
-    der_ok(&UploadCertificatesResponse::new(&user_id).map_err(|_| Fail::unknown_status())?)
+
+    der_ok(&UploadCertificatesResponse::new(&user_id).map_err(Fail::fault)?)
 }
 
-/// `POST /v1/ca/crl`. Failures in order: `400 invalid`, `409 staleCrl`.
+/// Both certificates issued by `CA_root` with their kinds and valid at `now`, with one subject
+/// whose `UserID` is that of `Cert_sig`; the id and display name, or `400 invalid`.
+fn check_pair(
+    pair: &UserCertificates,
+    ca_root: &Certificate,
+    now: UnixSeconds,
+) -> Result<(UserId, String)> {
+    let mut curve = curve()?;
+    pair.cert_sig
+        .validate_issued(&mut curve, Kind::UserSig, ca_root, now)
+        .map_err(|_| Fail::invalid())?;
+    pair.cert_enc
+        .validate_issued(&mut curve, Kind::UserEnc, ca_root, now)
+        .map_err(|_| Fail::invalid())?;
+    let subject = pair.cert_sig.user_subject().map_err(|_| Fail::invalid())?;
+    let user_id = pair.cert_sig.user_id().map_err(|_| Fail::invalid())?;
+    if subject.user_id != user_id
+        || pair.cert_sig.tbs_certificate.subject != pair.cert_enc.tbs_certificate.subject
+    {
+        return Err(Fail::invalid());
+    }
+    Ok((user_id, subject.display_name))
+}
+
+/// `POST /v1/crl`. Failures in order: `400 invalid`, `409 staleCrl`.
 pub async fn upload_crl(
     _: Anonymous,
     State(state): State<SharedState>,
     req: Der<CertificateList, { protocol::api::MAX_CRL_BODY }>,
 ) -> Result<Response> {
     let now = state.now();
-    let info = {
-        let mut curve = Curve257::new().map_err(|_| Fail::unknown_status())?;
-        crl::verify(&mut curve, &req.value, &state.ca_root, now).map_err(|_| Fail::invalid())?
-    };
+    let info =
+        crl::verify(&mut curve()?, &req.value, &state.ca_root, now).map_err(|_| Fail::invalid())?;
     let serials: Vec<Vec<u8>> = info.revoked.iter().map(|r| r.serial.clone()).collect();
     let mut tx = state.store.begin_tx().await?;
     // CRL uploads run one at a time, so numbers strictly increase whatever the commit order
@@ -123,5 +119,5 @@ pub async fn upload_crl(
     let removed = store::revoke_users(&mut *tx, &serials, info.number).await?;
     store::insert_revoked_serials(&mut *tx, &serials, info.number).await?;
     tx.commit().await?;
-    der_ok(&UploadCrlResponse::new(info.number, &removed).map_err(|_| Fail::unknown_status())?)
+    der_ok(&UploadCrlResponse::new(info.number, &removed).map_err(Fail::fault)?)
 }

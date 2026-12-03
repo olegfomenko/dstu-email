@@ -13,32 +13,6 @@ import ua.messenger.protocol.CertInfo
 import ua.messenger.protocol.RevocationReason
 
 /**
- * What an enrolment leaves the operator with: the identity file, the upload's outcome, and the
- * token's serial number when the keys went onto one.
- */
-data class Enrolment(
-    val userId: String,
-    val displayName: String,
-    val file: File,
-    val uploadError: String?,
-    val token: String? = null,
-)
-
-/** The steps of an enrolment onto a token, in order; the last is the upload. */
-val TOKEN_STEPS = listOf(
-    "Set PINs and wipe the token",
-    "Generate key pairs on the token",
-    "Sign the request on the token",
-    "Issue certificates",
-    "Proof of possession",
-    "Store certificates on the token",
-    "Upload to the server",
-)
-
-/** An enrolment onto a token: the step running, or the one that stopped it and why; then done. */
-data class TokenRun(val displayName: String, val step: Int = 0, val error: String? = null, val done: Boolean = false)
-
-/**
  * The state of the CA app: one open CA, its register, its server, and the last message to the
  * operator. Every call into the service runs off the UI thread; the state is Compose state.
  */
@@ -53,11 +27,8 @@ class CaModel(private val scope: CoroutineScope) {
     var message: String? by mutableStateOf(null)
     var busy: Boolean by mutableStateOf(false)
         private set
-    var lastEnrolment: Enrolment? by mutableStateOf(null)
     var lastCrl: ByteArray? by mutableStateOf(null)
         private set
-    /** The enrolment onto a token being shown, if any. */
-    var tokenRun: TokenRun? by mutableStateOf(null)
     /** The number of a signed CRL the server has not applied yet, if any. */
     var pendingCrl: Long? by mutableStateOf(null)
         private set
@@ -113,69 +84,9 @@ class CaModel(private val scope: CoroutineScope) {
         info = null
         server = null
         issued.clear()
-        lastEnrolment = null
-        tokenRun = null
         lastCrl = null
         pendingCrl = null
         message = null
-    }
-
-    /**
-     * 5.3.2: a new identity file whose keys open with `passphrase`, then its pair uploaded to the
-     * server; a failed upload leaves the file, which can be uploaded again later.
-     */
-    fun enroll(file: File, passphrase: String, displayName: String, days: Int, onDone: () -> Unit) =
-        work("Enrolment", onDone) {
-            val service = ca ?: error("no CA open")
-            val user = service.enroll(file, passphrase, displayName, days)
-            val uploadError = runCatching { service.uploadPair(file) }.exceptionOrNull()?.let { it.message ?: it.toString() }
-            refresh(service)
-            withContext(Dispatchers.Main) {
-                lastEnrolment = Enrolment(user.userId, user.displayName, file, uploadError)
-            }
-            if (uploadError == null) "Enrolled ${user.displayName}; the pair is listed on the server"
-            else "Enrolled ${user.displayName}, but the upload failed: $uploadError"
-        }
-
-    /**
-     * 5.3.2 onto the token plugged in, then the pair uploaded; [tokenRun] follows the steps, and a
-     * failure stops it at its step instead of becoming a message.
-     */
-    fun enrollToken(file: File, soPin: String, newSoPin: String, pin: String, displayName: String, days: Int) {
-        val service = ca ?: return
-        if (busy) return
-        busy = true
-        tokenRun = TokenRun(displayName)
-        scope.launch {
-            try {
-                val user = withContext(Dispatchers.IO) {
-                    service.enrollToken(file, soPin, newSoPin, pin, displayName, days) { step ->
-                        scope.launch { tokenRun = tokenRun?.copy(step = step) }
-                    }
-                }
-                tokenRun = tokenRun?.copy(step = TOKEN_STEPS.lastIndex)
-                val uploadError = withContext(Dispatchers.IO) {
-                    runCatching { service.uploadPair(file) }.exceptionOrNull()?.let { it.message ?: it.toString() }
-                }
-                withContext(Dispatchers.IO) { refresh(service) }
-                lastEnrolment = Enrolment(user.userId, user.displayName, file, uploadError, user.token)
-                tokenRun = tokenRun?.copy(done = true)
-            } catch (e: Exception) {
-                val text = e.message ?: e.toString()
-                // the only PIN a run types in is the current SO PIN, at its first step
-                tokenRun = tokenRun?.copy(error = if ("PIN is incorrect" in text) "wrong SO PIN" else text)
-            } finally {
-                busy = false
-            }
-        }
-    }
-
-    /** *CA upload certificates* for an identity file this CA issued earlier. */
-    fun uploadPair(file: File) = work("Upload", onDone = {
-        lastEnrolment = lastEnrolment?.let { if (it.file == file) it.copy(uploadError = null) else it }
-    }) {
-        (ca ?: error("no CA open")).uploadPair(file)
-        "Pair listed on the server"
     }
 
     /** 5.4: the next CRL, complete, uploaded at once when a server is set; else it waits on disk. */

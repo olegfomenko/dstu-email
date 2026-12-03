@@ -2,20 +2,19 @@
 //! the two that need the client's state: the directory lookup of check 11 and the duplicate set of
 //! check 12, which the caller provides through [`Directory`] and [`Seen`].
 
-use crate::keys::backend::KeyBackend;
-use crate::KeyId;
-use der::{Decode, Encode};
 use uapkic::dstu4145::Curve257;
 use uapkic::{hash, kalyna};
 
+use crate::asn1::{decode_strict, fixed};
 use crate::cms::SignedData;
 use crate::error::{require, Error, Result};
-use crate::keys::{self, MessageId, UserId};
-use crate::message::outer::OuterEnvelope;
+use crate::keys::backend::KeyBackend;
+use crate::keys::{KeyId, MessageId, UserId};
+use crate::message::outer::{CheckedHeader, OuterEnvelope};
 use crate::message::payload::{AttachmentRef, Payload};
 use crate::pki::algs;
 use crate::pki::cert::Certificate;
-use crate::time::{UnixSeconds, SKEW_SECS, TTL_SECS};
+use crate::time::{self, UnixSeconds, SKEW_SECS, TTL_SECS};
 
 /// The failure outcomes of 5.8.1; success is a [`Message`].
 #[derive(Debug)]
@@ -65,27 +64,21 @@ pub struct Receiver<'a> {
     pub ca: &'a Certificate,
 }
 
-/// Checks 1 to 4: decode, open the envelope for `me`, decode the `SignedData`.
+/// Checks 1 to 4: decode, open the envelope for `me`, decode the `SignedData`. Returns the header
+/// checked on the way.
 fn open_signed(
     backend: &mut dyn KeyBackend,
     curve: &Curve257,
     me: &Receiver<'_>,
     envelope_der: &[u8],
-) -> Result<(OuterEnvelope, SignedData)> {
-    let envelope = OuterEnvelope::from_der(envelope_der)?;
-    // strict DER (check 1): the decoder accepts an encoded DEFAULT value, the re-encoding drops it
-    require(
-        envelope.to_der()? == envelope_der,
-        "OuterEnvelope is not DER",
-    )?;
-    envelope.header.check()?;
+) -> Result<(CheckedHeader, SignedData)> {
+    let envelope: OuterEnvelope = decode_strict(envelope_der)?;
+    let header = envelope.header.check()?;
     let signed_der =
         envelope
             .enveloped_data()?
             .open(backend, curve, &me.enc_key, algs::ID_SIGNED_DATA)?;
-    let signed = SignedData::from_der(&signed_der)?;
-    require(signed.to_der()? == *signed_der, "SignedData is not DER")?;
-    Ok((envelope, signed))
+    Ok((header, decode_strict(&signed_der)?))
 }
 
 /// Checks 5 to 10.
@@ -93,21 +86,22 @@ fn verify_content(
     curve: &mut Curve257,
     now: UnixSeconds,
     me: &Receiver<'_>,
-    envelope: &OuterEnvelope,
+    header: &CheckedHeader,
     signed: &SignedData,
 ) -> Result<Message> {
-    let verified = signed.verify(curve, me.ca, now)?;
+    let verified = signed.verify_payload(curve, me.ca, now)?;
     let checked = verified.payload.check()?;
     require(
         checked.from == verified.sender,
         "Payload.from is not the signer",
     )?;
-    checked.matches_header(&envelope.header)?;
+    checked.matches_header(header)?;
     require(
-        envelope.header.check()?.recipients.contains(&me.user_id),
+        header.recipients.contains(&me.user_id),
         "not among recipients",
     )?;
-    let date = crate::time::from_generalized(&verified.payload.date);
+
+    let date = time::from_generalized(&verified.payload.date);
     require(
         date == verified.signing_time,
         "Payload.date differs from signingTime",
@@ -135,9 +129,9 @@ pub fn verify(
     me: &Receiver<'_>,
     envelope_der: &[u8],
 ) -> std::result::Result<Message, Failure> {
-    let (envelope, signed) =
+    let (header, signed) =
         open_signed(backend, curve, me, envelope_der).map_err(Failure::Rejected)?;
-    verify_content(curve, now, me, &envelope, &signed).map_err(Failure::Invalid)
+    verify_content(curve, now, me, &header, &signed).map_err(Failure::Invalid)
 }
 
 /// Runs the verification order of 5.8.1 on a received `OuterEnvelope`.
@@ -157,7 +151,7 @@ pub fn open(
         Err(Unreachable) => return Err(Failure::UnknownStatus),
     }
     let message_id: MessageId =
-        keys::fixed(&message.payload.message_id, "messageId").map_err(Failure::Invalid)?;
+        fixed(&message.payload.message_id, "messageId").map_err(Failure::Invalid)?;
     if !seen.first_time(&message.sender, &message_id) {
         return Err(Failure::Duplicate);
     }
@@ -171,8 +165,8 @@ pub fn open_attachment(attachment: &AttachmentRef, blob: &[u8]) -> Result<Vec<u8
         hash::kupyna256(blob)? == attachment.blob_hash.as_bytes(),
         "blobHash",
     )?;
-    let key: [u8; 32] = keys::fixed(&attachment.key, "AttachmentRef.key length")?;
-    let iv: [u8; 32] = keys::fixed(&attachment.iv, "AttachmentRef.iv length")?;
+    let key: [u8; 32] = fixed(&attachment.key, "AttachmentRef.key length")?;
+    let iv: [u8; 32] = fixed(&attachment.iv, "AttachmentRef.iv length")?;
     let file = kalyna::cfb_decrypt(&key, &iv, blob)?;
     require(file.len() as u64 == attachment.size, "AttachmentRef.size")?;
     Ok(file)

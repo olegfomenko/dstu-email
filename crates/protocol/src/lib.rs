@@ -8,6 +8,7 @@
 //! parser is strict, as 5.8.1 check 1 requires.
 
 pub mod api;
+pub mod asn1;
 pub mod auth;
 pub mod cms;
 mod error;

@@ -1,9 +1,16 @@
-//! The vendor constants and the two pieces cryptoki does not provide for the token backend.
+//! The vendor constants and the pieces cryptoki does not provide for the token backend.
 
-use crate::error::Result;
-use cryptoki::context::{CInitializeArgs, CInitializeFlags, Pkcs11};
 use std::ffi::c_ulong;
 use std::marker::PhantomData;
+
+use cryptoki::context::{CInitializeArgs, CInitializeFlags, Pkcs11};
+use cryptoki::mechanism::vendor_defined::VendorDefinedMechanism;
+use cryptoki::mechanism::{Mechanism, MechanismType};
+use cryptoki::object::{Attribute, ObjectHandle};
+use cryptoki::session::Session;
+use cryptoki::slot::Slot;
+
+use crate::error::{Error, Result};
 
 // Values from third_party/sisp11/include/pkcs11t-ua.h: the `*_VENDOR_DEFINED` base
 // (0x80000000) plus the vendor offset.
@@ -26,7 +33,7 @@ pub(crate) struct ECDH1DeriveParams<'a> {
     /// Length of the optional shared data used by some of the key
     /// derivation functions
     shared_data_len: c_ulong,
-    /// Address of the optional data or `std::ptr::null()` of there is
+    /// Address of the optional data or `std::ptr::null()` if there is
     /// no shared data
     shared_data: *const u8,
     /// Length of the other party's public key
@@ -63,6 +70,14 @@ impl Library {
         pkcs11.initialize(CInitializeArgs::new(CInitializeFlags::OS_LOCKING_OK))?;
         Ok(Library(pkcs11))
     }
+
+    /// The only slot with a token; none or several is an error.
+    pub(crate) fn only_slot(&self) -> Result<Slot> {
+        match self.0.get_slots_with_token()?.as_slice() {
+            [slot] => Ok(*slot),
+            _ => Err(Error::Storage("invalid number of slots".to_string())),
+        }
+    }
 }
 
 impl Drop for Library {
@@ -70,4 +85,17 @@ impl Drop for Library {
     fn drop(&mut self) {
         let _ = self.0.clone().finalize();
     }
+}
+
+/// The vendor mechanism `m`, which takes no parameters.
+pub(crate) fn mechanism(m: c_ulong) -> Result<Mechanism<'static>> {
+    Ok(Mechanism::VendorDefined(VendorDefinedMechanism::new::<()>(
+        MechanismType::new_vendor_defined(m)?,
+        None,
+    )))
+}
+
+/// The first object that matches `template`, if any.
+pub(crate) fn first(session: &Session, template: &[Attribute]) -> Result<Option<ObjectHandle>> {
+    Ok(session.find_objects(template)?.first().copied())
 }

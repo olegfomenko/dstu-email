@@ -39,6 +39,13 @@ pub enum Error {
     Time,
     #[error("token: {0}")]
     Token(#[from] cryptoki::error::Error),
+    /// An enrolment refused (5.3.5, 5.3.7): by the CA on review, with the `failInfo` it answers
+    /// with, or as the CA's answer the user's app read.
+    #[error("{why} ({info})")]
+    Rejected {
+        info: crate::pki::enrolment::FailInfo,
+        why: &'static str,
+    },
 }
 
 /// Why a point was rejected, in the order the checks of 5.11 run.

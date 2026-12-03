@@ -2,29 +2,23 @@
 //! the `OuterEnvelope` and the encrypted blobs the client submits. Network and storage are the
 //! caller's; this is the cryptographic part only.
 
-use crate::keys::backend::KeyBackend;
-use crate::keys::random;
+use std::iter;
+
+use der::Encode;
 use uapkic::dstu4145::Curve257;
 use uapkic::{hash, kalyna};
-use zeroize::Zeroizing;
 
+use crate::asn1;
 use crate::cms::envelope::Recipient;
 use crate::cms::{EnvelopedData, SignedData};
 use crate::error::{require, Result};
-use crate::keys::{self, BlobId, MessageId, UserId};
+use crate::keys::backend::KeyBackend;
+use crate::keys::{random, BlobId, MessageId, UserId};
 use crate::message::outer::{OuterEnvelope, OuterHeader};
 use crate::message::payload::{self, Payload};
 use crate::pki::algs;
 use crate::pki::cert::{Certificate, Kind};
-use crate::time::UnixSeconds;
-use der::Encode;
-
-/// The sender's own identity and certificates.
-pub struct Sender<'a> {
-    pub user_id: UserId,
-    pub cert_sig: &'a Certificate,
-    pub cert_enc: &'a Certificate,
-}
+use crate::time::{self, UnixSeconds};
 
 /// One answer of the certificate lookup (5.7): the requested UserID and the pair the server
 /// returned for it.
@@ -33,6 +27,9 @@ pub struct Lookup<'a> {
     pub cert_sig: &'a Certificate,
     pub cert_enc: &'a Certificate,
 }
+
+/// The sender's own identity and certificates, validated as a lookup answer is.
+pub type Sender<'a> = Lookup<'a>;
 
 /// A file to attach, in the clear.
 pub struct Attachment<'a> {
@@ -70,7 +67,7 @@ pub fn validate_lookup(
         .cert_enc
         .validate_user(curve, Kind::UserEnc, ca, now)?;
     require(
-        keys::user_id(&lookup.cert_sig.tbs_certificate.subject_public_key_info)? == lookup.user_id,
+        lookup.cert_sig.user_id()? == lookup.user_id,
         "Cert_sig does not belong to the requested UserID",
     )?;
     require(
@@ -116,33 +113,25 @@ pub fn compose(
     to: &[Lookup<'_>],
     draft: &Draft<'_>,
 ) -> Result<Outgoing> {
-    let attachments = draft.attachments;
     require(!to.is_empty(), "no recipients")?;
-    validate_lookup(
-        curve,
-        ca,
-        now,
-        &Lookup {
-            user_id: sender.user_id,
-            cert_sig: sender.cert_sig,
-            cert_enc: sender.cert_enc,
-        },
-    )?;
-    for (i, l) in to.iter().enumerate() {
+    validate_lookup(curve, ca, now, sender)?;
+    for l in to {
         validate_lookup(curve, ca, now, l)?;
         require(l.user_id != sender.user_id, "sender listed in to")?;
-        require(
-            to[..i].iter().all(|o| o.user_id != l.user_id),
-            "recipient listed twice",
-        )?;
     }
+    // the header lists the sender last; `Payload.to` is the rest
+    let mut all_ids: Vec<UserId> = to.iter().map(|l| l.user_id).collect();
+    all_ids.push(sender.user_id);
+    require(asn1::distinct(&all_ids), "recipient listed twice")?;
 
     let message_id: MessageId = random::combined_array(backend)?;
-    let encrypted = attachments
+    let encrypted = draft
+        .attachments
         .iter()
         .map(|a| encrypt_attachment(backend, a.data))
         .collect::<Result<Vec<_>>>()?;
-    let refs: Vec<payload::Attachment<'_>> = attachments
+    let refs: Vec<payload::Attachment<'_>> = draft
+        .attachments
         .iter()
         .zip(encrypted.iter())
         .map(|(a, e)| payload::Attachment {
@@ -155,40 +144,31 @@ pub fn compose(
             blob_hash: &e.hash,
         })
         .collect();
-    let to_ids: Vec<UserId> = to.iter().map(|l| l.user_id).collect();
     let payload = Payload::new(
         &message_id,
         &sender.user_id,
-        &to_ids,
-        crate::time::generalized(now)?,
+        &all_ids[..to.len()],
+        time::generalized(now)?,
         draft.subject,
         draft.body,
         &refs,
     )?;
-    let signed = SignedData::build(backend, sender.cert_sig, &payload, now)?;
+    let signed = SignedData::sign_payload(backend, sender.cert_sig, &payload, now)?;
 
-    let mut recipients = to
+    let recipients = to
         .iter()
+        .chain(iter::once(sender))
         .map(|l| Recipient::of(l.cert_enc))
         .collect::<Result<Vec<_>>>()?;
-    recipients.push(Recipient::of(sender.cert_enc)?);
-    let cek: Zeroizing<[u8; 32]> = Zeroizing::new(random::combined_array(backend)?);
-    let iv: [u8; 32] = random::combined_array(backend)?;
-    let ukm = random::combined_array(backend)?;
-    let enveloped = EnvelopedData::seal(
+    let enveloped = EnvelopedData::seal_random(
         backend,
         &recipients,
         algs::ID_SIGNED_DATA,
         &signed.to_der()?,
-        &cek,
-        &iv,
-        &ukm,
     )?;
 
-    let mut all_recipients = to_ids;
-    all_recipients.push(sender.user_id);
     let blob_ids: Vec<BlobId> = encrypted.iter().map(|e| e.blob_id).collect();
-    let header = OuterHeader::new(&message_id, &all_recipients, &blob_ids)?;
+    let header = OuterHeader::new(&message_id, &all_ids, &blob_ids)?;
     Ok(Outgoing {
         envelope: OuterEnvelope::new(header, &enveloped)?,
         blobs: encrypted.into_iter().map(|e| (e.blob_id, e.blob)).collect(),

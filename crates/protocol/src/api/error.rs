@@ -5,6 +5,7 @@ use der::asn1::OctetString;
 use der::{Enumerated, Sequence};
 use thiserror::Error as ThisError;
 
+use crate::asn1;
 use crate::keys::{BlobId, UserId};
 
 /// `ApiErrorReason ::= ENUMERATED { ... }`, each value tied to one HTTP status.
@@ -14,7 +15,7 @@ use crate::keys::{BlobId, UserId};
 pub enum ApiErrorReason {
     /// 400: malformed request: transport rules, DER, version, field rules.
     Rejected = 1,
-    /// 400: uploaded certificate or CRL fails profile, CA signature or validity.
+    /// 400: certificate, CRL or CA-signed structure fails profile, signature or time.
     Invalid = 2,
     /// 401: session token missing, malformed, wrong mac or context, or expired.
     SessionInvalid = 3,
@@ -26,13 +27,14 @@ pub enum ApiErrorReason {
     SenderRevoked = 6,
     /// 403: the caller is not in `OuterHeader.recipients`.
     NotRecipient = 7,
-    /// 404: no such path, message or blob for the caller.
+    /// 404: no such path, message, blob or invitation, or the invitation expired.
     NotFound = 8,
     /// 404: a recipient is not in the directory; see `userIds`.
     RecipientUnknown = 9,
     /// 404: `blobId` is not declared by an unexpired message of the caller; see `blobIds`.
     BlobUnknown = 10,
-    /// 409: `messageId`, `blobId` or `UserID` already taken.
+    /// 409: `messageId`, `blobId`, `UserID` or `enrolmentId` taken, or an enrolment message out of
+    /// turn.
     Duplicate = 11,
     /// 409: certificate or `UserID` was removed by a CRL.
     CertificateRevoked = 12,
@@ -82,10 +84,7 @@ impl ApiError {
     pub fn recipient_unknown(user_ids: &[UserId]) -> Result<ApiError> {
         Ok(ApiError {
             reason: ApiErrorReason::RecipientUnknown,
-            user_ids: user_ids
-                .iter()
-                .map(|u| OctetString::new(u.as_slice()))
-                .collect::<der::Result<_>>()?,
+            user_ids: asn1::octets(user_ids)?,
             blob_ids: Vec::new(),
         })
     }

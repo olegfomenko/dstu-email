@@ -9,10 +9,14 @@ pub mod kdf;
 pub mod signed;
 
 use der::asn1::{Any, BitString, ObjectIdentifier, OctetString, SetOfVec};
-use der::{Choice, Sequence, ValueOrd};
+use der::{Choice, Encode, Sequence, ValueOrd};
 use spki::AlgorithmIdentifierOwned as AlgorithmIdentifier;
 use x509_cert::attr::Attribute;
 
+use crate::asn1::{self, decode_strict};
+use crate::cms::kdf::UKM_LEN;
+use crate::error::{require, Error, Result};
+use crate::pki::algs;
 use crate::pki::cert::Certificate;
 
 /// `ContentInfo ::= SEQUENCE { contentType, content [0] EXPLICIT ANY }`.
@@ -21,6 +25,42 @@ pub struct ContentInfo {
     pub content_type: ObjectIdentifier,
     #[asn1(context_specific = "0", tag_mode = "EXPLICIT")]
     pub content: Any,
+}
+
+impl ContentInfo {
+    /// `ContentInfo { id-signedData, signedData }`.
+    pub fn signed(signed: &SignedData) -> Result<ContentInfo> {
+        Ok(ContentInfo {
+            content_type: algs::ID_SIGNED_DATA,
+            content: Any::encode_from(signed)?,
+        })
+    }
+
+    /// The `SignedData` inside, in strict DER; anything but `id-signedData` is refused.
+    pub fn signed_data(&self) -> Result<SignedData> {
+        require(
+            self.content_type == algs::ID_SIGNED_DATA,
+            "ContentInfo.contentType",
+        )?;
+        decode_strict(&self.content.to_der()?)
+    }
+
+    /// `ContentInfo { id-envelopedData, envelopedData }`.
+    pub fn enveloped(enveloped: &EnvelopedData) -> Result<ContentInfo> {
+        Ok(ContentInfo {
+            content_type: algs::ID_ENVELOPED_DATA,
+            content: Any::encode_from(enveloped)?,
+        })
+    }
+
+    /// The `EnvelopedData` inside, in strict DER; anything but `id-envelopedData` is refused.
+    pub fn enveloped_data(&self) -> Result<EnvelopedData> {
+        require(
+            self.content_type == algs::ID_ENVELOPED_DATA,
+            "ContentInfo.contentType",
+        )?;
+        decode_strict(&self.content.to_der()?)
+    }
 }
 
 // ---- EnvelopedData (5.6.2) ----
@@ -57,6 +97,20 @@ pub enum OriginatorIdentifierOrKey {
     OriginatorKey(OriginatorPublicKey),
 }
 
+impl KeyAgreeRecipientInfo {
+    /// The only `originator` alternative, `originatorKey`.
+    pub fn originator_key(&self) -> &OriginatorPublicKey {
+        let OriginatorIdentifierOrKey::OriginatorKey(key) = &self.originator;
+        key
+    }
+
+    /// `ukm`, which the profile requires, of its fixed length.
+    pub fn ukm(&self) -> Result<[u8; UKM_LEN]> {
+        let ukm = self.ukm.as_ref().ok_or(Error::Profile("ukm absent"))?;
+        asn1::fixed(ukm, "ukm length")
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Sequence, ValueOrd)]
 pub struct OriginatorPublicKey {
     pub algorithm: AlgorithmIdentifier,
@@ -67,6 +121,14 @@ pub struct OriginatorPublicKey {
 pub struct RecipientEncryptedKey {
     pub rid: KeyAgreeRecipientIdentifier,
     pub encrypted_key: OctetString,
+}
+
+impl RecipientEncryptedKey {
+    /// The SKI in `rid`, the only alternative.
+    pub fn ski(&self) -> &[u8] {
+        let KeyAgreeRecipientIdentifier::RKeyId(rid) = &self.rid;
+        rid.subject_key_identifier.as_bytes()
+    }
 }
 
 /// `KeyAgreeRecipientIdentifier ::= CHOICE { rKeyId [0] IMPLICIT RecipientKeyIdentifier }`.
@@ -88,6 +150,15 @@ pub struct EncryptedContentInfo {
     pub content_encryption_algorithm: AlgorithmIdentifier,
     #[asn1(context_specific = "0", tag_mode = "IMPLICIT", optional = "true")]
     pub encrypted_content: Option<OctetString>,
+}
+
+impl EncryptedContentInfo {
+    /// `encryptedContent`, which the profile requires.
+    pub fn ciphertext(&self) -> Result<&OctetString> {
+        self.encrypted_content
+            .as_ref()
+            .ok_or(Error::Profile("encryptedContent absent"))
+    }
 }
 
 // ---- SignedData (5.6.3) ----

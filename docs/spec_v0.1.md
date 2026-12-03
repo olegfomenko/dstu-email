@@ -1105,8 +1105,10 @@ identifier derived from it:
 enrolmentId = first 16 bytes of Kupyna-256( "MAIL-ENROL-ID-v1" ‖ code )
 ```
 
-It is not required that `enrolmentId` has to be secret. But, since only the CA and the person know the code, only they
-can name the enrolment to the server.
+Only the CA and the person know the code, so only they can name the enrolment to the server, and both keep
+`enrolmentId` to themselves. The server relays whatever arrives under it in turn, so whoever learns it could block the
+enrolment by sending a message first; completing the enrolment would still need the code, `SK_sig` and `SK_enc`
+(5.3.4 to 5.3.7).
 
 ```asn1
 Invite ::= SEQUENCE {
@@ -1117,7 +1119,7 @@ InviteBody ::= SEQUENCE {
   context       UTF8String,
   enrolmentId   OCTET STRING (SIZE (16)),
   displayName   UTF8String,
-  validityDays  INTEGER (1..MAX),
+  validityDays  INTEGER (1..4294967295),
   expiresAt     GeneralizedTime }
 ```
 
@@ -1341,7 +1343,7 @@ code:
 Identification ::= UTF8String        -- id-cmc-identification
 
 IdentifyProofV2 ::= SEQUENCE {        -- id-cmc-identityProofV2; "Identify" is RFC 5272's spelling
-  hashAlgID   AlgorithmIdentifier,
+  proofAlgID  AlgorithmIdentifier,
   macAlgID    AlgorithmIdentifier,
   witness     OCTET STRING }
 ```
@@ -1349,7 +1351,7 @@ IdentifyProofV2 ::= SEQUENCE {        -- id-cmc-identityProofV2; "Identify" is R
 | Control / field  | Value                                                                                                                                  |
 |------------------|----------------------------------------------------------------------------------------------------------------------------------------|
 | `identification` | `enrolmentId` in text form, as above                                                                                                   |
-| `hashAlgID`      | Kupyna-256                                                                                                                             |
+| `proofAlgID`     | Kupyna-256                                                                                                                             |
 | `macAlgID`       | Kupyna-256-KMAC                                                                                                                        |
 | `witness`        | `Kupyna-256-KMAC(key, DER(reqSequence))`, 32 B, where `key = Kupyna-256(code ‖ identification)`, both as UTF-8 without type and length |
 
@@ -1367,9 +1369,8 @@ Next, on receiving the certification requests, the CA either rejects the enrolme
 possession of `SK_enc`.
 
 The CA, whenever it is online, derives the `enrolmentId` of every code it holds and fetches those enrolments from the
-server. Since enrolments can only be fetched by ID, no one who does not know a code can read its enrolment. If there
-is any with the certification requests and no `PKIResponse`, and its `expiresAt` has not passed, the CA verifies it as
-follows:
+server. Enrolments are fetched by ID only, and the IDs stay with the CA and the person (5.3.2). If there is any with the
+certification requests and no `PKIResponse`, and its `expiresAt` has not passed, the CA verifies it as follows:
 
 1. The `Invite` signature verifies with `CA_root`, and the `Invite` names the `enrolmentId` the CA asked for.
 2. The `identification` is the text form of that `enrolmentId`, and `witness` verifies with the code
@@ -1495,16 +1496,17 @@ On receiving the decrypted challenge, the CA issues the certificates, or rejects
 The CA fetches enrolments, and if there is any with the decrypted challenge and no answer, and its `expiresAt` has not
 passed, the CA verifies it as follows:
 
-- The CA reads its own `PKIResponse` with the challenge back from the enrolment and verifies its
-  signature.
+- The CA reads its own `PKIResponse` with the challenge back from the enrolment and verifies its signature, and that it
+  answers the first `PKIData` (the same `transactionId`, `recipientNonce` equal to its `senderNonce`).
 - It checks that the new `PKIData` carries the same `transactionId`, that its `recipientNonce` equals
   the `senderNonce` of that `PKIResponse`, that its `SignedData` verifies with the same `PK_sig`, that its `reqSequence`
   equals that of the first `PKIData`, and that `thePOP = Kupyna-256-KMAC(y, DER(crm))`
   ([5.3.6](#536-pkidata-with-the-decrypted-challenge)).
 
 If all pass, the CA builds `Cert_sig` and `Cert_enc` ([4.2](#42-certificate-profile)) with `notBefore` = the time of
-issuance and `notAfter` = `notBefore` + `validityDays` × 86 400 s of the `Invite`, signs each `tbsCertificate` with the
-CA key, and answers:
+issuance less the clock skew tolerance ([5.12.1](#5121-sizes-and-times)), so that a server or user clock slightly
+behind the CA's accepts them at once, and `notAfter` = `notBefore` + `validityDays` × 86 400 s of the `Invite`; it signs
+each `tbsCertificate` with the CA key and answers:
 
 | Field                       | Issued                                           | Rejected                                                                                           |
 |-----------------------------|--------------------------------------------------|----------------------------------------------------------------------------------------------------|
@@ -2349,7 +2351,7 @@ REJECTED ([5.8.1](#581-verification-order)), the recipient is not sent to, or th
 | `Dstu4145WithDstu7564(256)pb`                   | 1.2.804.2.1.1.1.1.3.6.1.1   |
 | DSTU 4145 named curve m = 257, polynomial basis | 1.2.804.2.1.1.1.1.3.1.1.2.6 |
 | Kupyna-256 (`id-Dstu7564-256`)                  | 1.2.804.2.1.1.1.1.2.2.1     |
-| Kupyna-256-KMAC (DSTU 7564 keyed mode)          | TBD                         |
+| Kupyna-256-KMAC (DSTU 7564 keyed mode)          | 1.2.804.2.1.1.1.1.2.2.4     |
 | `id-Dstu7624cfb(256)` (Kalyna-256/256-CFB)      | 1.2.804.2.1.1.1.1.1.3.3.2   |
 | `id-dhSinglePass-cofactorDH-Dstu7564kdf-scheme` | 1.2.804.2.1.1.1.1.3.7       |
 | `id-dstu7624-wrap` (`Dstu7624Wrap`)             | 1.2.804.2.1.1.1.1.1.3.11    |
@@ -2425,7 +2427,7 @@ a CA created before the change has to be created again and its users enrolled ag
 | `SharedInfo.suppPubInfo`                                      | `00 00 01 00` (256 bits)                                                                                     |
 | KDF counter                                                   | `00 00 00 01`                                                                                                |
 | CMC body part IDs                                             | fixed per message ([5.3.3](#533-cmc-messages)); `tcr` (PKCS #10, `PK_sig`) `10`, `crm` (CRMF, `PK_enc`) `11` |
-| CMC `hashAlgID`, `witnessAlgID`                               | Kupyna-256                                                                                                   |
+| CMC `proofAlgID`, `witnessAlgID`                              | Kupyna-256                                                                                                   |
 | CMC `macAlgID`, `thePOPAlgID`                                 | Kupyna-256-KMAC                                                                                              |
 | `DER(SharedInfo)` length                                      | 95 B with UKM, 27 B without                                                                                  |
 | `IV1` (`Dstu7624Wrap` outer IV, Order No. 687 item 15)        | `6973271D6E611D06616715046C65504C2020004F6D68011F65610C0C73734714` (hex, as serialized)                      |

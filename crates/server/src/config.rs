@@ -23,6 +23,7 @@
 
 use std::path::{Path, PathBuf};
 
+use ::config::{Environment, FileFormat};
 use serde::Deserialize;
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
@@ -76,24 +77,22 @@ pub enum ConfigError {
 impl Config {
     /// Reads `path`, then applies `MAIL__*` environment overrides.
     pub fn load(path: &Path) -> Result<Config, ConfigError> {
-        let config: Config = ::config::Config::builder()
-            .add_source(::config::File::from(path).format(::config::FileFormat::Toml))
+        Ok(::config::Config::builder()
+            .add_source(::config::File::from(path).format(FileFormat::Toml))
             .add_source(
-                ::config::Environment::with_prefix("MAIL")
+                Environment::with_prefix("MAIL")
                     .separator("__")
                     .try_parsing(true),
             )
             .build()?
-            .try_deserialize()?;
-        Ok(config)
+            .try_deserialize()?)
     }
 
     /// Parses TOML text, without environment overrides.
     pub fn from_toml(text: &str) -> Result<Config, ConfigError> {
-        let config: Config = ::config::Config::builder()
-            .add_source(::config::File::from_str(text, ::config::FileFormat::Toml))
+        Ok(::config::Config::builder()
+            .add_source(::config::File::from_str(text, FileFormat::Toml))
             .build()?
-            .try_deserialize()?;
-        Ok(config)
+            .try_deserialize()?)
     }
 }

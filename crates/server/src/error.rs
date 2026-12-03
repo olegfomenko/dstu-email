@@ -55,6 +55,10 @@ impl Fail {
     pub fn unknown_status() -> Fail {
         Fail::reason(ApiErrorReason::UnknownStatus)
     }
+    /// A failure of the server's own making, after the request was read (transport rule 7).
+    pub fn fault<E>(_: E) -> Fail {
+        Fail::unknown_status()
+    }
 }
 
 /// Any encoding or protocol failure the handler did not classify itself is a malformed request.
