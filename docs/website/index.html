@@ -197,6 +197,19 @@ body{margin:0;background:#FFFFFF}
 .uam-faq summary{font-size:16px;padding:18px 2px}
 .uam-foot-q{margin-left:0}
 }
+.uam-nav a[aria-current="page"]{color:#171A20}
+.uam-body{font-size:16px;line-height:26px;color:#4B5261}
+.uam-list{display:flex;flex-direction:column;gap:12px;counter-reset:uam-step}
+.uam-list li{position:relative;padding-left:36px;font-size:16px;line-height:26px;color:#4B5261;counter-increment:uam-step}
+.uam-list li::before{content:counter(uam-step);position:absolute;left:0;top:1px;width:24px;height:24px;border-radius:50%;background:#E3E8F6;color:#1F4FD1;font-size:12px;line-height:24px;font-weight:600;text-align:center}
+.uam-list b,.uam-note b{color:#171A20;font-weight:600}
+.uam-list code,.uam-note code,.uam-body code{font-family:'IBM Plex Mono',ui-monospace,monospace;font-size:14px}
+.uam-note{font-size:14px;line-height:22px;color:#4B5261;background:#FFFFFF;border:1px solid #D7DAE0;border-left:3px solid #1F4FD1;border-radius:8px;padding:12px 16px}
+.uam-note-warn{border-left-color:#B42318}
+.uam-steps h4 a{color:#171A20}
+@container uam (max-width: 1080px){
+.uam-nav{gap:18px;font-size:13px}
+}
 
 @container uam (max-width: 380px){
 .uam-shot,.uam-shot-split{--s:0.27}
@@ -429,6 +442,7 @@ Andriy</p>
 <li><span class="uam-num">2</span><div><h4>Create your identity</h4><p>Choose New identity, enter the code and send your request. Once your CA approves it, the app finishes on its own.</p></div></li>
 <li><span class="uam-num">3</span><div><h4>Add contacts by UserID</h4><p>Ask colleagues for their UserID and share yours. Then write your first message.</p></div></li>
 </ol>
+<div class="uam-actions"><a class="uam-btn uam-btn-secondary" href="user-guide.html">Read the user guide</a></div>
 </div>
 <figure class="uam-shot uam-shot-split" role="img" aria-label="A new message in UA Messenger, addressed to three contacts"><div inert aria-hidden="true"><div style="width: 1040px; height: 720px; box-sizing: border-box; background: #F4F5F7; border: 1px solid #D7DAE0; border-radius: 10px; display: flex; flex-direction: column; overflow: hidden">
 <div style="display: flex; align-items: center; gap: 12px; height: 44px; padding: 0 16px; background: #FFFFFF; border-bottom: 1px solid #E3E5EA; flex: none">
@@ -516,6 +530,7 @@ Oksana</textarea>
 <li><span class="uam-num">3</span><div><h4>Invite people</h4><p>Choose Invite a user. Give the person the code and the user server file.</p></div></li>
 <li><span class="uam-num">4</span><div><h4>Approve requests</h4><p>Review each request in Enrolments. The certificates are issued automatically.</p></div></li>
 </ol>
+<div class="uam-actions"><a class="uam-btn uam-btn-secondary" href="ca-guide.html">Read the CA guide</a></div>
 </div>
 </div>
 </div>
@@ -576,7 +591,7 @@ Oksana</textarea>
 <div class="uam-dl uam-dl-one">
 <span class="uam-dl-icons"><svg aria-hidden="true" width="40" height="40" viewBox="100 100 824 824" style="flex: none"><rect x="100" y="100" width="824" height="824" rx="185" fill="#1F4FD1"/><path d="M100 512V285A185 185 0 0 1 285 100H739A185 185 0 0 1 924 285V512Z" fill="#FFFFFF" fill-opacity="0.08"/><rect x="252" y="330" width="520" height="364" rx="44" fill="#FFFFFF"/><path d="M286 372L512 548L738 372" fill="none" stroke="#1F4FD1" stroke-width="32" stroke-linecap="round" stroke-linejoin="round"/><circle cx="724" cy="664" r="112" fill="#E8B33A" stroke="#1F4FD1" stroke-width="28"/><path d="M672 664L708 700L778 628" fill="none" stroke="#171A20" stroke-width="30" stroke-linecap="round" stroke-linejoin="round"/></svg><svg aria-hidden="true" width="40" height="40" viewBox="100 100 824 824" style="flex: none"><rect x="100" y="100" width="824" height="824" rx="185" fill="#171A20"/><path d="M100 512V285A185 185 0 0 1 285 100H739A185 185 0 0 1 924 285V512Z" fill="#FFFFFF" fill-opacity="0.06"/><path d="M512 236L748 318V500C748 652 646 756 512 808C378 756 276 652 276 500V318Z" fill="#E8B33A"/><path d="M424 520L492 588L612 462" fill="none" stroke="#171A20" stroke-width="48" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
 <span class="uam-dl-text"><span><b>UA Messenger and UA Messenger CA</b> for macOS</span><span class="uam-meta">Both apps in one archive</span></span>
-<a class="uam-btn uam-btn-primary" href="https://github.com/olegfomenko/dstu-email/actions/runs/46464361596">Download</a>
+<a class="uam-btn uam-btn-primary" href="https://github.com/olegfomenko/dstu-email/actions/runs/47340445213">Download</a>
 </div>
 </div>
 
@@ -613,8 +628,7 @@ cd dstu-email</pre>
 <li><span class="uam-num">1</span><div><h4>Run the CA app</h4><p>Open UA Messenger CA on the operator&rsquo;s Mac.</p></div></li>
 <li><span class="uam-num">2</span><div><h4>Create a new organisation</h4><p>Choose Create a new CA, then a folder and a passphrase.</p></div></li>
 <li><span class="uam-num">3</span><div><h4>Export certificates to the server</h4><p>On the Server tab, export the server files into <code>env/</code> in the code folder.</p></div></li>
-<li><span class="uam-num">4</span><div class="uam-stack-step"><h4>Run the server</h4><p>Needs Docker with Compose. It starts on <code>https://127.0.0.1:8443</code>.</p><pre class="uam-code" tabindex="0">docker login ghcr.io
-make up</pre></div></li>
+<li><span class="uam-num">4</span><div class="uam-stack-step"><h4>Run the server</h4><p>Needs Docker with Compose. It starts on <code>https://127.0.0.1:8443</code>.</p><pre class="uam-code" tabindex="0">make up</pre></div></li>
 <li><span class="uam-num">5</span><div><h4>Connect the CA app</h4><p>On the Server tab, connect with the server&rsquo;s host and port.</p></div></li>
 <li><span class="uam-num">6</span><div><h4>Invite users</h4><p>Export the user server file on the Server tab. Choose Invite a user, give each person their code, then approve their request in Enrolments.</p></div></li>
 </ol>
@@ -644,6 +658,8 @@ make up</pre></div></li>
 <footer class="uam-foot">
 <div class="uam-wrap uam-foot-in">
 <span class="uam-brand"><svg aria-hidden="true" width="28" height="28" viewBox="100 100 824 824" style="flex: none"><rect x="100" y="100" width="824" height="824" rx="185" fill="#1F4FD1"/><path d="M100 512V285A185 185 0 0 1 285 100H739A185 185 0 0 1 924 285V512Z" fill="#FFFFFF" fill-opacity="0.08"/><rect x="252" y="330" width="520" height="364" rx="44" fill="#FFFFFF"/><path d="M286 372L512 548L738 372" fill="none" stroke="#1F4FD1" stroke-width="32" stroke-linecap="round" stroke-linejoin="round"/><circle cx="724" cy="664" r="112" fill="#E8B33A" stroke="#1F4FD1" stroke-width="28"/><path d="M672 664L708 700L778 628" fill="none" stroke="#171A20" stroke-width="30" stroke-linecap="round" stroke-linejoin="round"/></svg><span>UA Messenger</span></span>
+<a href="ca-guide.html" class="uam-foot-gh">CA guide</a>
+<a href="user-guide.html" class="uam-foot-gh">User guide</a>
 <a href="https://github.com/olegfomenko/dstu-email" class="uam-ext uam-foot-gh">Source code on GitHub<svg aria-hidden="true" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3H3v10h10v-3M9 3h4v4M13 3 7 9"/></svg><span class="uam-sr"> (opens github.com)</span></a>
 <span class="uam-foot-q">Questions? <a href="https://t.me/of_dl">t.me/of_dl</a></span>
 </div>
