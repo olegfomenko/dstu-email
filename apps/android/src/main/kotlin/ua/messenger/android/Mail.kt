@@ -23,6 +23,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -68,7 +70,8 @@ private sealed interface Page {
     class AddContact(val from: Page) : Page
 }
 
-private val TABS = setOf(Page.Inbox, Page.Sent, Page.Contacts, Page.Me)
+/** The tabs, in the order a swipe goes through them. */
+private val TABS = listOf(Page.Inbox, Page.Sent, Page.Contacts, Page.Me)
 
 private fun expiresIn(date: Long): String {
     val left = date + TTL_SECONDS - Instant.now().epochSecond
@@ -119,12 +122,18 @@ fun Workspace(model: UserModel) {
     }
 }
 
+/** The four tabs side by side: a swipe or a tap on a tab slides to the next. */
 @Composable
 private fun Tabs(model: UserModel, tab: Page, me: String, go: (Page) -> Unit) {
+    val pager = rememberPagerState(TABS.indexOf(tab)) { TABS.size }
+    val scope = rememberCoroutineScope()
+    // the workspace keeps the tab a slide ends on, to come back to it
+    LaunchedEffect(pager.settledPage) { go(TABS[pager.settledPage]) }
+    val shown = TABS[pager.currentPage]
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
-            Box(Modifier.weight(1f)) {
-                when (tab) {
+            HorizontalPager(pager, Modifier.weight(1f)) { i ->
+                when (TABS[i]) {
                     Page.Inbox -> Mailbox(model, "Inbox", model.messages.filter { it.from != me }, me) { go(Page.Message(it, Page.Inbox)) }
                     Page.Sent -> Mailbox(model, "Sent", model.messages.filter { it.from == me }, me) { go(Page.Message(it, Page.Sent)) }
                     Page.Contacts -> ContactsTab(model, add = { go(Page.AddContact(Page.Contacts)) }) { id ->
@@ -135,9 +144,11 @@ private fun Tabs(model: UserModel, tab: Page, me: String, go: (Page) -> Unit) {
                     else -> MeTab(model)
                 }
             }
-            BottomTabs(tab, model.messages.count { it.from != me && !it.read }, go)
+            BottomTabs(shown, model.messages.count { it.from != me && !it.read }) { p ->
+                scope.launch { pager.animateScrollToPage(TABS.indexOf(p)) }
+            }
         }
-        if (tab == Page.Inbox || tab == Page.Sent) {
+        if (shown == Page.Inbox || shown == Page.Sent) {
             Box(
                 Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(end = 16.dp, bottom = 96.dp).size(56.dp)
                     .background(C.accent, RoundedCornerShape(16.dp)).tap(RoundedCornerShape(16.dp)) { go(Page.Compose) }
