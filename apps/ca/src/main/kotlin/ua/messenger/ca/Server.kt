@@ -107,7 +107,7 @@ private fun UserServerFilePanel(model: CaModel, ca: CaService) {
                 CopyText(model.fingerprint, "Copy CA fingerprint")
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Secondary("Export .uaid…", enabled = !model.busy && connected, icon = Glyph.SAVE) {
+                Secondary("Export .uaid", enabled = !model.busy && connected, icon = Glyph.SAVE) {
                     choose("Save the user server file", save = true, name = "${ca.state.serverName}.uaid")?.let {
                         model.exportUserServerFile(it)
                     }

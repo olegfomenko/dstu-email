@@ -69,13 +69,17 @@ class UserModel(private val scope: CoroutineScope) {
         private set
     var enrolCheckedAt: Long? by mutableStateOf(null)
         private set
+    /**
+     * A copy of what the enrolment saved, as of the last check: the times the waiting screen
+     * shows. The enrolment changes its own in place, which Compose does not see.
+     */
+    var enrolSaved: Pending? by mutableStateOf(null)
+        private set
     /** The step of a starting enrolment: 0 making keys, 1 sending the requests. */
     var enrolStep: Int by mutableStateOf(0)
         private set
     /** An enrolment that ended refused or expired, until the user starts again. */
     var ended: Ended? by mutableStateOf(null)
-    /** The identity has just been issued: the inbox greets the user. */
-    var welcome: Boolean by mutableStateOf(false)
     /** When the last mail check succeeded, in epoch seconds. */
     var checkedAt: Long? by mutableStateOf(null)
         private set
@@ -150,6 +154,7 @@ class UserModel(private val scope: CoroutineScope) {
                 enrolment = e
                 enrolState = if (sent.isSuccess) EnrolmentState.Requested else EnrolmentState.Invited
                 enrolCheckedAt = sent.getOrNull()?.let { epochNow() }
+                enrolSaved = e.pending.copy()
             }
             sent.exceptionOrNull()?.let { "Sending the request failed: ${it.message}; it is sent again on the next check" }
         }
@@ -181,10 +186,7 @@ class UserModel(private val scope: CoroutineScope) {
         when (state) {
             EnrolmentState.Issued -> {
                 val s = withContext(Dispatchers.IO) { e.issue() }
-                withContext(Dispatchers.Main) {
-                    enrolment = null
-                    welcome = true
-                }
+                withContext(Dispatchers.Main) { enrolment = null }
                 adopt(s)
             }
             is EnrolmentState.Rejected, EnrolmentState.Expired -> {
@@ -197,6 +199,7 @@ class UserModel(private val scope: CoroutineScope) {
             else -> withContext(Dispatchers.Main) {
                 enrolState = state
                 enrolCheckedAt = epochNow()
+                enrolSaved = e.pending.copy()
             }
         }
     }
@@ -254,11 +257,11 @@ class UserModel(private val scope: CoroutineScope) {
             enrolment = null
             enrolState = null
             enrolCheckedAt = null
+            enrolSaved = null
             message = null
             scope.launch { calls.withLock { withContext(Dispatchers.IO) { e.close() } } }
         }
         val s = service ?: return
-        welcome = false
         service = null
         messages.clear()
         contacts.clear()

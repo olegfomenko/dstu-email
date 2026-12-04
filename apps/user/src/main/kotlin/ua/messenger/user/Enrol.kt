@@ -244,7 +244,7 @@ private fun ago(seconds: Long): String {
 @Composable
 fun WaitingScreen(model: UserModel) {
     val e = model.enrolment ?: return
-    val p = e.pending
+    val p = model.enrolSaved ?: e.pending
     Repeat(e, CHECK_EVERY_MS) { model.checkEnrolment(quiet = true) }
     if (e.token != null) Repeat(e, 2_000) { model.checkToken() }
     val approved = p.approvedAt

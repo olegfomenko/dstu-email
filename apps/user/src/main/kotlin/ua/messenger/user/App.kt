@@ -260,12 +260,6 @@ private fun Workspace(model: UserModel) {
                 }
                 Column(Modifier.weight(1f).fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                     ErrorBanner(model)
-                    if (model.welcome && section == Section.INBOX) {
-                        Banner(
-                            "Welcome, ${service.displayName}. Your UserID: ${grouped(me)}", Tone.GOOD, action = "Copy",
-                            onAction = { clipboard.setText(AnnotatedString(me)) }, onDismiss = { model.welcome = false },
-                        )
-                    }
                     when (section) {
                         Section.INBOX -> Mailbox(model, "Inbox", inbox, me) { section = Section.COMPOSE }
                         Section.SENT -> Mailbox(model, "Sent", sent, me) { section = Section.COMPOSE }
