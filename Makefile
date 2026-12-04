@@ -12,6 +12,7 @@
 #                 install it
 #   make user-app the same for the user app (apps/user/build/UA Messenger.dmg)
 #   make apps     both
+#   make android-app  build the Android app's release APK (arm64-v8a); needs the Android SDK and NDK
 #
 # Variables: LISTEN (host address:port, default 127.0.0.1:8443), SERVER_TAG (the published image's
 # tag, default master), IMAGE (pull, the default, or build: from this checkout).
@@ -23,7 +24,7 @@ IMAGE   ?= pull
 # without one, JAVA_HOME as set is used.
 JDK25 := $(shell /usr/libexec/java_home -F -v 25 2>/dev/null)
 
-.PHONY: pull build env up down logs clean apps ca-app user-app rust-lib
+.PHONY: pull build env up down logs clean apps ca-app user-app android-app rust-lib
 
 pull:
 	$(COMPOSE) pull server
@@ -51,7 +52,7 @@ clean:
 
 # The Rust library and the Kotlin bindings first, then the app's bundle and disk image.
 ifneq ($(JDK25),)
-ca-app user-app apps rust-lib: export JAVA_HOME := $(JDK25)
+ca-app user-app android-app apps rust-lib: export JAVA_HOME := $(JDK25)
 endif
 
 rust-lib:
@@ -71,3 +72,13 @@ user-app: rust-lib
 	apps/scripts/install.sh "$(USER_APP)" "apps/user/build/UA Messenger.dmg"
 
 apps: ca-app user-app
+
+# The Android app: the Rust library for arm64-v8a beside the Kotlin bindings, then the release APK,
+# signed with the key ANDROID_KEYSTORE names, else the debug key (apps/android/build.gradle.kts);
+# `adb install` puts it on a phone or the emulator.
+ANDROID_APK = apps/android/build/outputs/apk/release/android-release.apk
+
+android-app: rust-lib
+	apps/scripts/build-rust-android.sh
+	cd apps && ./gradlew :android:assembleRelease
+	@echo "$(ANDROID_APK)"

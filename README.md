@@ -7,15 +7,15 @@ DIAMOND 2000 tokens. This repository holds the protocol specification, the serve
 
 "Local mode" means software keys and no token; the token arrives at step 5 and may change earlier decisions.
 
-| Step | Scope                                                                                                                                                                                    | State       |
-|------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|-------------|
-| 1a   | `uapkic`: DSTU primitives bound from the UAPKI C library (Kupyna, KMAC, Kalyna CFB and CMAC, `Dstu7624Wrap`, DSTU 4145, ECDH, DRBG)                                                      | Done        |
-| 1b   | `protocol`: the key backend trait, protocol DER structures, API structures, in-memory and file secret storages                                                                           | Done        |
-| 2    | Rust server with tests                                                                                                                                                                   | Done        |
-| 3    | Kotlin CA client, macOS, local mode: `apps/`, Compose for Desktop; the business logic in Kotlin over the protocol bricks, which `crates/protocol` exposes through UniFFI (feature `ffi`) | Done        |
-| 4    | Kotlin user client, macOS, local mode                                                                                                                                                    | Done        |
-| 5    | CA client and user client in token mode, macOS (token backend over `cryptoki` and `libsisp11`)                                                                                           | Done        |
-| 6    | Kotlin user client, Android, local and token mode                                                                                                                                        | Not started |
+| Step | Scope                                                                                                                                                                                    | State |
+|------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|-------|
+| 1a   | `uapkic`: DSTU primitives bound from the UAPKI C library (Kupyna, KMAC, Kalyna CFB and CMAC, `Dstu7624Wrap`, DSTU 4145, ECDH, DRBG)                                                      | Done  |
+| 1b   | `protocol`: the key backend trait, protocol DER structures, API structures, in-memory and file secret storages                                                                           | Done  |
+| 2    | Rust server with tests                                                                                                                                                                   | Done  |
+| 3    | Kotlin CA client, macOS, local mode: `apps/`, Compose for Desktop; the business logic in Kotlin over the protocol bricks, which `crates/protocol` exposes through UniFFI (feature `ffi`) | Done  |
+| 4    | Kotlin user client, macOS, local mode                                                                                                                                                    | Done  |
+| 5    | CA client and user client in token mode, macOS (token backend over `cryptoki` and `libsisp11`)                                                                                           | Done  |
+| 6    | Kotlin user client, Android, local and token mode                                                                                                                                        | Done  |
 
 ## Layout
 
@@ -109,6 +109,32 @@ make user-app
 
 Cargo builds `protocol` as a dylib and generates the Kotlin bindings into `apps/bindings` (not tracked); Gradle builds
 the app bundle.
+
+### Android app
+
+Requirements:
+
+- the macOS apps' requirements above (the Kotlin bindings come from the macOS build)
+- the Android SDK with platform 36 and the NDK, as Android Studio installs them under `~/Library/Android/sdk`
+  (else set `ANDROID_HOME` and `ANDROID_NDK_HOME`)
+- `cargo install cargo-ndk` and `rustup target add aarch64-linux-android`
+
+Build the release APK, for arm64-v8a phones and emulators on Android 10 or newer:
+
+```bash
+make android-app
+```
+
+```bash
+adb install apps/android/build/outputs/apk/release/android-release.apk
+```
+
+The APK is signed with the release key that `ANDROID_KEYSTORE`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and
+`ANDROID_KEY_PASSWORD` name; without them, with the local debug key, which is enough to install it for testing.
+
+`apps/scripts/build-rust-android.sh` builds `libprotocol.so` and copies it with the token's `libsisp11.so` into
+`apps/android/src/main/jniLibs` (not tracked). Without an Android SDK, Gradle builds the macOS apps alone. On the
+emulator the server on this Mac is `10.0.2.2`: the user server file must name that host.
 
 ### For developers
 

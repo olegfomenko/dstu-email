@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <!-- the DIAMOND 2000 over USB OTG; the app also runs without USB host, with keys on the phone -->
+    <uses-feature android:name="android.hardware.usb.host" android:required="false" />
+
+    <!-- keys, contacts and decrypted mail stay on the phone: no backup, no transfer to a new phone -->
+    <application
+        android:allowBackup="false"
+        android:dataExtractionRules="@xml/no_extraction"
+        android:icon="@mipmap/ic_launcher"
+        android:label="UA Messenger"
+        android:theme="@style/Theme.Messenger">
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

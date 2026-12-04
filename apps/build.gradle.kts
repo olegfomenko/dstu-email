@@ -1,5 +1,7 @@
-// Plugin versions for both apps; each app's own build file applies them.
+// Plugin versions for the apps; each app's own build file applies them. The Android plugin is
+// declared here too, so that the Kotlin plugin and it share a class loader.
 plugins {
+    id("com.android.application") version "9.0.1" apply false
     kotlin("jvm") version "2.2.20" apply false
     id("org.jetbrains.compose") version "1.9.3" apply false
     id("org.jetbrains.kotlin.plugin.compose") version "2.2.20" apply false
