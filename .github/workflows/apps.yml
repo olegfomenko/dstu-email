@@ -1,6 +1,7 @@
-# Builds the macOS apps (`make apps`: the CA app and the user app, Apple silicon) and keeps their
-# disk images as the run's artifacts: on every push to master and on version tags (v1.2.3) that
-# touch them, and on pull requests that do. The apps are not signed.
+# Builds the macOS apps (`make apps`: the CA app and the user app, Apple silicon) and the Android
+# user app (`make android-app`: the release APK, arm64-v8a), and keeps each app as an artifact of
+# its own: on every push to master and on version tags (v1.2.3) that touch them, and on pull
+# requests that do. The macOS apps are not signed; the APK is signed with the runner's debug key.
 name: Apps
 
 on:
@@ -37,10 +38,23 @@ jobs:
           cache: gradle
       - run: rustup update stable && rustup default stable
       - run: make apps
+      # the runner's Android SDK and NDK (ANDROID_HOME, ANDROID_NDK_HOME)
+      - run: rustup target add aarch64-linux-android && cargo install cargo-ndk --locked
+      - run: |
+          make android-app
+          cp apps/android/build/outputs/apk/release/android-release.apk "apps/android/build/UA Messenger.apk"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ua-messenger-ca-macos-arm64
+          path: apps/ca/build/UA Messenger CA.dmg
+          if-no-files-found: error
       - uses: actions/upload-artifact@v7
         with:
           name: ua-messenger-macos-arm64
-          path: |
-            apps/ca/build/UA Messenger CA.dmg
-            apps/user/build/UA Messenger.dmg
+          path: apps/user/build/UA Messenger.dmg
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ua-messenger-android-arm64
+          path: apps/android/build/UA Messenger.apk
           if-no-files-found: error
