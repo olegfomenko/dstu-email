@@ -21,9 +21,9 @@ import ua.messenger.protocol.decodeApiError
 class ServerException(val status: Int, val reason: String) : Exception("server answered $status $reason")
 
 /**
- * The transport of `docs/server-api.md` for the CA's two uploads: TLS 1.3 only, the server's
- * end-entity certificate pinned by its DER and nothing else checked (transport rule 1), HTTP/1.1,
- * DER bodies. An extended trust manager is used so that JSSE adds no host name check of its own.
+ * The transport of `docs/server-api.md` for the CA's calls: TLS 1.3 only, the server's end-entity
+ * certificate pinned by its DER and nothing else checked (transport rule 1), HTTP/1.1, DER bodies.
+ * An extended trust manager is used so that JSSE adds no host name check of its own.
  */
 class Http(private val server: Server) : AutoCloseable {
     private val pinned = server.pinnedCert.hexToByteArray()

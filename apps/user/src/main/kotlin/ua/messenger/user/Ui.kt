@@ -48,10 +48,13 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.addPathNodes
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.OffsetMapping
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.platform.Font
 import androidx.compose.ui.unit.Dp
@@ -62,7 +65,7 @@ import java.awt.FileDialog
 import java.awt.Frame
 import java.io.File
 
-// The look both apps share (design "Foundations"); the CA app holds the same file.
+// The look both apps share (design "Foundations"); the CA app holds its own copy.
 
 object C {
     val window = Color(0xFFF4F5F7)
@@ -107,7 +110,6 @@ enum class Glyph(val path: String) {
     FOLDER("M2 4.5A1.5 1.5 0 0 1 3.5 3h3l1.5 1.5h4.5A1.5 1.5 0 0 1 14 6v6a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 12z"),
     FILE("M4 2h5l3 3v9H4zM9 2v3h3"),
     SAVE("M8 2v8M4.5 6.5 8 10l3.5-3.5M2.5 11.5v1a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1v-1"),
-    UPLOAD("M8 10V2M4.5 5.5 8 2l3.5 3.5M2.5 10.5v2a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1v-2"),
     REFRESH("M13 8a5 5 0 1 1-1.5-3.6M13 2.5v3h-3"),
     USERS("M2 13v-1a4 4 0 0 1 4-4h2a4 4 0 0 1 4 4v1M4.5 4.5a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0M12 8.5a2.5 2.5 0 0 0 0-5"),
     COPY(
@@ -116,7 +118,6 @@ enum class Glyph(val path: String) {
     ),
     WRITE("M11 2.5l2.5 2.5L6 12.5H3.5V10z"),
     REPLY("M6.5 4 2.5 8l4 4M2.5 8h7a4 4 0 0 1 4 4v.5"),
-    SHIELD("M8 1.5 13 3.5v4c0 3-2.2 5.2-5 6.5-2.8-1.3-5-3.5-5-6.5v-4zM5.5 8.5h5"),
     SEND("M14 2 2 7l5 2 2 5zM7 9l7-7"),
     INBOX("M2 9h3.5l1 2h3l1-2H14M3.5 3.5h9L14 9v3.5a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V9z"),
     ATTACH("M10.5 4.5 5.8 9.2a2 2 0 1 0 2.8 2.8l5-5a3.3 3.3 0 0 0-4.7-4.7l-5.4 5.4"),
@@ -181,7 +182,7 @@ fun AppTheme(content: @Composable () -> Unit) {
             labelMedium = t(12, 16, FontWeight.Medium),
         ),
     ) {
-        // a mouse-driven desktop app: no 48 dp touch padding, which also misaligns buttons beside fields
+        // a mouse-driven desktop app: no 48 dp touch padding, which misaligns buttons beside fields
         CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 0.dp, content = content)
     }
 }
@@ -243,6 +244,18 @@ fun SectionLabel(text: String) = Text(
 @Composable
 fun Hint(text: String) = Text(text, color = C.ink2, style = MaterialTheme.typography.bodySmall)
 
+/** Text shown grouped by 4, as UserIDs and codes are, while it is typed without spaces. */
+private val GROUPED = VisualTransformation { text ->
+    val n = text.length
+    TransformedText(
+        AnnotatedString(grouped(text.text)),
+        object : OffsetMapping {
+            override fun originalToTransformed(offset: Int) = if (offset == 0) 0 else offset + (offset - 1) / 4
+            override fun transformedToOriginal(offset: Int) = minOf(n, offset - offset / 5)
+        },
+    )
+}
+
 /** A text field, labelled unless `label` is null; `error` turns it red and extends the label. */
 @Composable
 fun Field(
@@ -254,6 +267,7 @@ fun Field(
     error: String? = null,
     placeholder: String? = null,
     singleLine: Boolean = true,
+    grouped: Boolean = false,
     onChange: (String) -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }
@@ -264,7 +278,11 @@ fun Field(
             value, onChange, Modifier.fillMaxWidth().then(if (singleLine) Modifier else Modifier.weight(1f)),
             singleLine = singleLine,
             textStyle = (if (mono) MONO else MaterialTheme.typography.bodyMedium).copy(color = C.ink),
-            visualTransformation = if (password) PasswordVisualTransformation() else VisualTransformation.None,
+            visualTransformation = when {
+                password -> PasswordVisualTransformation()
+                grouped -> GROUPED
+                else -> VisualTransformation.None
+            },
             cursorBrush = SolidColor(C.accent),
             interactionSource = interaction,
             decorationBox = { inner ->

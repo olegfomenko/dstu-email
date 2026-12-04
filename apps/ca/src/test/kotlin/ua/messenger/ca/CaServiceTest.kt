@@ -10,10 +10,10 @@ import kotlin.test.assertTrue
 import ua.messenger.protocol.RevocationReason
 import ua.messenger.protocol.nowSeconds
 
-/** The CA logic over the protocol bricks and the built library: create, revoke, back up. */
 private const val PASSPHRASE = "a passphrase for the test"
 private const val CA_PASSPHRASE = "the CA's own passphrase"
 
+/** The CA logic over the protocol bricks and the built library: create, revoke, back up. */
 class CaServiceTest {
     private fun tempDir(name: String): File {
         val dir = File(System.getProperty("java.io.tmpdir"), "ca-test-${ProcessHandle.current().pid()}-$name")
@@ -41,7 +41,7 @@ class CaServiceTest {
         // a user in the register, as issuance (5.3.7) records one; its serials go on the CRL
         val alice = IssuedUser(
             userId = "a".repeat(52), displayName = "Alice", serialSig = "01", serialEnc = "02",
-            notAfter = nowSeconds().toLong() + 86_400, token = null,
+            notAfter = nowSeconds().toLong() + 86_400,
         )
         ca.state.issued.add(alice)
 

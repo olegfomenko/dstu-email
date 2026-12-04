@@ -127,8 +127,10 @@ Applications to install it.
 
 *Create a new CA* makes the CA folder: the key store, `kdf.json`, `ca.json` and the server files. Its keys open with
 the CA's passphrase, asked for at every *Open an existing CA*; a backup opens with the same passphrase. The CA revokes
-users and uploads CRLs. Enrolment by invitation (spec 5.3: the user's app makes the keys, the CA reviews and issues)
-is in the protocol library and the server; its screens in the apps are the next stage.
+users and uploads CRLs. It enrols users by invitation (spec 5.3: the user's app makes the keys, the CA reviews and
+issues): *Invite a user* registers the invitation and shows its one-time code, *Review* approves or rejects the
+requests, and the certificates are issued and listed on their own. *Initialize a token* sets a DIAMOND 2000's PINs
+for a user who keeps the keys on it. *Export .uaid…* on the Server screen writes the server file every user needs.
 
 ### User app (macOS)
 
@@ -144,10 +146,11 @@ make user-app
 Its disk image, `apps/user/build/UA Messenger.dmg`, opens the same way to install the app. `make apps` builds both
 apps.
 
-*Import a new identity* takes an identity file of the earlier, CA-side enrolment, its passphrase, and a folder that
-holds no identity yet; the identity, its contacts and received mail are kept there, the mail decrypted. *Open an
-existing identity* takes that folder and the passphrase again. Creating an identity through enrolment by invitation
-(spec 5.3) comes with the next stage of the apps.
+*New identity* enrols by invitation (spec 5.3): it takes the CA's server file (`.uaid`, checked by the CA
+fingerprint), the one-time code, where the keys go (a DIAMOND 2000 or a file under a passphrase) and a folder that
+holds no identity yet; the identity, its contacts and received mail are kept there, the mail decrypted. Until the
+certificates come, the app waits for the CA and answers its challenge on its own. *Open identity* takes that folder
+and the passphrase or the token's PIN again, a pending enrolment included.
 
 ### Developing the apps
 

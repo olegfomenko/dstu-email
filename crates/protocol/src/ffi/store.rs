@@ -1,18 +1,15 @@
 //! The key store: an encrypted file under a wrapping key or a DIAMOND 2000 token, the tokens
-//! plugged in, and the wrapping key with the profile tag of an identity file (local mode).
+//! plugged in, and the wrapping key from a passphrase (local mode).
 
 use std::ops::{Deref, DerefMut};
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
-
-use uapkic::hash;
 
 use super::{array, secret, FfiError, Res};
 use crate::keys::backend::{KeyBackend, KeyUsage};
 use crate::keys::soft::{FileStore, SoftBackend};
 use crate::keys::token::backend::TokenBackend;
 use crate::keys::{random, KeyId};
-use crate::pki::enrolment::kupyna256_concat;
 
 /// The key holder of an identity or a CA: one encrypted file under a 32-byte wrapping key (local
 /// mode), or a DIAMOND 2000 token. Every operation but the token's certificates works on both.
@@ -234,8 +231,8 @@ pub fn random_wrapping_key() -> Res<Vec<u8>> {
     Ok(key.to_vec())
 }
 
-/// PBKDF2 iterations and salt [`derive_wrapping_key`] accepts: a changed identity file can make
-/// its key neither cheap to guess nor take minutes to derive.
+/// PBKDF2 iterations and salt [`derive_wrapping_key`] accepts: a changed `kdf.json` can make its
+/// key neither cheap to guess nor take minutes to derive.
 const MIN_ITERATIONS: u32 = 100_000;
 const MAX_ITERATIONS: u32 = 10_000_000;
 const MIN_SALT: usize = 16;
@@ -248,26 +245,4 @@ pub fn derive_wrapping_key(passphrase: String, salt: Vec<u8>, iterations: u32) -
         return Err(FfiError::Argument("weak key derivation parameters".into()));
     }
     Ok(uapkic::pbkdf::pbkdf2_kupyna256(&passphrase, &salt, iterations)?.to_vec())
-}
-
-const PROFILE_TAG_LABEL: &[u8] = b"MAIL-PROFILE-v1";
-
-/// `Kalyna-CMAC(Kupyna-256(wrapping_key ‖ "MAIL-PROFILE-v1"), profile)`: the tag that binds an
-/// identity file's profile (its `CA_root`, server and pin) to the wrapping key of its key store.
-#[uniffi::export]
-pub fn profile_tag(wrapping_key: Vec<u8>, profile: Vec<u8>) -> Res<Vec<u8>> {
-    Ok(tag(wrapping_key, &profile)?.to_vec())
-}
-
-/// Whether `tag` is the profile's tag under `wrapping_key`, compared in constant time.
-#[uniffi::export]
-pub fn profile_tag_matches(wrapping_key: Vec<u8>, profile: Vec<u8>, tag: Vec<u8>) -> Res<bool> {
-    let expected = self::tag(wrapping_key, &profile)?;
-    Ok(<[u8; 32]>::try_from(tag.as_slice()).is_ok_and(|t| hash::tags_equal(&expected, &t)))
-}
-
-fn tag(wrapping_key: Vec<u8>, profile: &[u8]) -> Res<[u8; 32]> {
-    let key = secret::<32>(wrapping_key, "wrapping key")?;
-    let mac_key = kupyna256_concat(key.as_slice(), PROFILE_TAG_LABEL)?;
-    Ok(uapkic::kalyna::cmac(&mac_key, profile)?)
 }

@@ -59,7 +59,7 @@ pub fn parse_code(text: &str) -> Option<Code> {
 
 /// `Kupyna-256(a ‖ b)`, where either may hold a secret: the input is sized once, so no growth
 /// leaves a copy behind, and both it and the digest are wiped when dropped.
-pub(crate) fn kupyna256_concat(a: &[u8], b: &[u8]) -> Result<Zeroizing<[u8; 32]>> {
+fn kupyna256_concat(a: &[u8], b: &[u8]) -> Result<Zeroizing<[u8; 32]>> {
     let mut input = Zeroizing::new(Vec::with_capacity(a.len() + b.len()));
     input.extend_from_slice(a);
     input.extend_from_slice(b);

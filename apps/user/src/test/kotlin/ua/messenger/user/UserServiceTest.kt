@@ -3,16 +3,12 @@ package ua.messenger.user
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.attribute.PosixFilePermissions
-import java.util.zip.ZipEntry
-import java.util.zip.ZipOutputStream
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
-import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
 import ua.messenger.protocol.Contact as Pair
 import ua.messenger.protocol.FfiException
 import ua.messenger.protocol.FileData
@@ -22,7 +18,6 @@ import ua.messenger.protocol.answerChallenge
 import ua.messenger.protocol.challengeRequest
 import ua.messenger.protocol.composeMessage
 import ua.messenger.protocol.createCaRoot
-import ua.messenger.protocol.deriveWrappingKey
 import ua.messenger.protocol.createInvite
 import ua.messenger.protocol.generateUserKeys
 import ua.messenger.protocol.finishEnrolment
@@ -30,26 +25,23 @@ import ua.messenger.protocol.nowSeconds
 import ua.messenger.protocol.openAttachment
 import ua.messenger.protocol.openMessage
 import ua.messenger.protocol.requestCertificates
-import ua.messenger.protocol.profileTag
 import ua.messenger.protocol.randomWrappingKey
 import ua.messenger.protocol.userIdText
 import ua.messenger.protocol.validityForDays
 
-/** A CA in a temporary store that issues identity files through the enrolment of 5.3. */
+/** A CA in a temporary store that enrols users into identity folders by 5.3, both sides here. */
 class TestCa(dir: File) {
     private val store = KeyStore.open(File(dir, KEYS_FILE).path, randomWrappingKey())
     private val root = createCaRoot(store, "Test CA", validityForDays(30u))
     val rootDer: ByteArray get() = root.der
 
-    /** An identity file for `name` at `file`, opened with `passphrase`, and its wrapping key. */
-    fun issue(name: String, server: Server, file: File, passphrase: String): kotlin.Pair<File, ByteArray> {
-        val kdf = Kdf(randomWrappingKey().toHexString(), 100_000)
-        val key = deriveWrappingKey(passphrase, kdf.salt.hexToByteArray(), kdf.iterations.toUInt())
-        val work = File(file.parentFile, file.name + ".d").apply { mkdirs() }
-        val profile = KeyStore.open(File(work, KEYS_FILE).path, key).use { s ->
+    /** An identity for `name` in the new folder `dir` under `passphrase`; its wrapping key. */
+    fun issue(name: String, server: Server, dir: File, passphrase: String): ByteArray {
+        newFolder(dir)
+        val key = newKdf(dir, passphrase)
+        KeyStore.open(File(dir, KEYS_FILE).path, key).use { s ->
             val keys = generateUserKeys(s)
             val now = nowSeconds()
-            // 5.3 with both sides in the test: invitation, requests, challenge, answer, issuance
             // certificates for 7 days, within the test CA's 30
             val invite = createInvite(store, root.der, root.keyId, name, 7u, now + 3600u, now)
             fun record(vararg m: ByteArray) = EnrolmentRecord(invite.enrolmentId, invite.invite, m.toList())
@@ -60,32 +52,21 @@ class TestCa(dir: File) {
                 store, root.der, root.keyId, invite.code, challenge.y,
                 record(first.message, challenge.response, second.message), now,
             ).pair!!
-            Profile(
-                userIdText(keys.userId), pair.certSig.toHexString(), pair.certEnc.toHexString(),
-                root.der.toHexString(), server, "mail.test",
-            )
+            checkedProfile(
+                Profile(
+                    userIdText(keys.userId), pair.certSig.toHexString(), pair.certEnc.toHexString(),
+                    root.der.toHexString(), server, "mail.test",
+                ),
+            ).save(dir)
         }
-        File(work, PROFILE_FILE).writeText(Json.encodeToString(profile))
-        File(work, PROFILE_TAG_FILE).writeBytes(profileTag(key, File(work, PROFILE_FILE).readBytes()))
-        ZipOutputStream(file.outputStream()).use { zip ->
-            for (n in listOf(KEYS_FILE, PROFILE_FILE, PROFILE_TAG_FILE)) {
-                zip.putNextEntry(ZipEntry(n))
-                zip.write(File(work, n).readBytes())
-                zip.closeEntry()
-            }
-            zip.putNextEntry(ZipEntry(KDF_FILE))
-            zip.write(Json.encodeToString(kdf).toByteArray())
-            zip.closeEntry()
-        }
-        work.deleteRecursively()
-        return file to key
+        return key
     }
 }
 
 private const val ALICE = "alice's passphrase"
 private const val BOB = "bob's"
 
-/** Identity import and the user bricks over the built library: compose, open, attachments. */
+/** Identity folders and the user bricks over the built library: compose, open, attachments. */
 class UserServiceTest {
     private fun tempDir(name: String): File {
         val dir = File(System.getProperty("java.io.tmpdir"), "user-test-${ProcessHandle.current().pid()}-$name")
@@ -95,58 +76,31 @@ class UserServiceTest {
     }
 
     @Test
-    fun importsComposesAndOpens() {
+    fun opensComposesAndOpens() {
         val root = tempDir("user")
         val ca = TestCa(File(root, "ca"))
         val server = Server("127.0.0.1", 8443, "00")
-        val (aliceFile, aliceKey) = ca.issue("Alice", server, File(root, "alice.uaid"), ALICE)
-        val (bobFile, bobKey) = ca.issue("Bob", server, File(root, "bob.uaid"), BOB)
-        assertContentEquals(aliceKey, identityKey(aliceFile, ALICE))
-
         val aliceDir = File(root, "alice")
         val bobDir = File(root, "bob")
-        val tampered = File(root, "tampered.uaid")
-        java.util.zip.ZipFile(aliceFile).use { src ->
-            ZipOutputStream(tampered.outputStream()).use { zip ->
-                // a profile with a correct tag (as a CA would write) but a UserID not its certificates'
-                val p = Json.decodeFromString<Profile>(src.getInputStream(src.getEntry(PROFILE_FILE)).readBytes().decodeToString())
-                val evil = Json.encodeToString(p.copy(userId = "../../escaped")).toByteArray()
-                for (n in listOf(KEYS_FILE, PROFILE_FILE, PROFILE_TAG_FILE, KDF_FILE)) {
-                    val bytes = when (n) {
-                        PROFILE_FILE -> evil
-                        PROFILE_TAG_FILE -> profileTag(aliceKey, evil)
-                        else -> src.getInputStream(src.getEntry(n)).readBytes()
-                    }
-                    zip.putNextEntry(ZipEntry(n))
-                    zip.write(bytes)
-                    zip.closeEntry()
-                }
-            }
-        }
-        // the chosen folder may hold other files; a failed import leaves them and adds nothing
-        aliceDir.mkdirs()
-        File(aliceDir, "notes.txt").writeText("mine")
-        val refused = assertFailsWith<IllegalArgumentException> { UserService.importIdentity(aliceDir, tampered, ALICE) }
-        assertTrue(refused.message!!.contains("UserID"), "refused by the UserID check: ${refused.message}")
-        // the profile's tag is under the key from Alice's passphrase: another passphrase is refused
-        assertFailsWith<IllegalArgumentException> { UserService.importIdentity(aliceDir, aliceFile, BOB) }
-        assertTrue(isNewIdentityFolder(aliceDir), "a failed import leaves no identity files")
-        assertEquals("mine", File(aliceDir, "notes.txt").readText())
-        assertFailsWith<IllegalArgumentException> { UserService.importIdentity(File("relative"), aliceFile, ALICE) }
-
-        val alice = UserService.importIdentity(aliceDir, aliceFile, ALICE)
-        val bob = UserService.importIdentity(bobDir, bobFile, BOB)
-        assertEquals("Alice", alice.displayName)
+        val aliceKey = ca.issue("Alice", server, aliceDir, ALICE)
+        val bobKey = ca.issue("Bob", server, bobDir, BOB)
         assertEquals("rwx------", PosixFilePermissions.toString(Files.getPosixFilePermissions(aliceDir.toPath())))
-        // a folder that holds an identity takes no other, even the same one again
-        assertFailsWith<IllegalArgumentException> { UserService.importIdentity(bobDir, aliceFile, ALICE) }
+        assertFalse(isNewIdentityFolder(aliceDir))
+        assertFalse(isPending(aliceDir))
+
+        // a profile whose UserID is not its certificates' is refused
+        val p = loadProfile(aliceDir)
+        val refused = assertFailsWith<IllegalArgumentException> { checkedProfile(p.copy(userId = "../../escaped")) }
+        assertTrue(refused.message!!.contains("UserID"), "refused by the UserID check: ${refused.message}")
+
+        // an identity opens with its passphrase, and only with it
+        val alice = UserService.open(aliceDir, ALICE)
+        assertEquals("Alice", alice.displayName)
         assertEquals(server, alice.profile.server)
         alice.close()
-        bob.close()
-        // an imported identity opens again with its passphrase, and only with it
         assertFailsWith<IllegalArgumentException> { UserService.open(aliceDir, BOB) }
         assertFailsWith<IllegalArgumentException> { UserService.open(File(root, "empty"), ALICE) }
-        UserService.open(aliceDir, ALICE).close()
+        assertFailsWith<IllegalArgumentException> { UserService.open(File("relative"), ALICE) }
 
         val a = loadProfile(aliceDir)
         val b = loadProfile(bobDir)
@@ -186,8 +140,8 @@ class UserServiceTest {
     @Test
     fun deletesExpiredAndKeepsReadState() {
         val root = tempDir("expiry")
-        val (file, _) = TestCa(File(root, "ca")).issue("Alice", Server("127.0.0.1", 8443, "00"), File(root, "a.uaid"), ALICE)
-        val alice = UserService.importIdentity(File(root, "alice"), file, ALICE)
+        TestCa(File(root, "ca")).issue("Alice", Server("127.0.0.1", 8443, "00"), File(root, "alice"), ALICE)
+        val alice = UserService.open(File(root, "alice"), ALICE)
         val dir = File(root, "alice/messages").apply { mkdirs() }
         val now = nowSeconds().toLong()
         fun put(id: String, date: Long) {

@@ -5,15 +5,25 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import java.io.File
+import java.time.Instant
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import ua.messenger.protocol.EnrolmentState
 
 /** Outlives the windows, for closing an identity after its window. */
 private val CLOSING = CoroutineScope(Dispatchers.IO)
+
+/** What a failure says to the user. */
+private val Throwable.text get() = message ?: toString()
+
+private fun epochNow() = Instant.now().epochSecond
+
+/** An enrolment that ended without certificates: the person's name, and the CA's reason, if any. */
+class Ended(val displayName: String, val reason: String?)
 
 /** The message being written; kept while the user moves between tabs. */
 class Draft {
@@ -21,6 +31,9 @@ class Draft {
     val files = mutableStateListOf<File>()
     var subject by mutableStateOf("")
     var body by mutableStateOf("")
+
+    /** Whether the user has begun writing; attachments alone do not count. */
+    val started get() = to.isNotEmpty() || subject.isNotEmpty() || body.isNotEmpty()
 
     fun clear() {
         to.clear()
@@ -31,10 +44,10 @@ class Draft {
 }
 
 /**
- * The state of the user app: the open identity with its messages and contacts, the draft, and the
- * last message to the user. Service calls run off the UI thread, one
- * at a time: the user's actions under [busy], the background mail check under [syncing] alone, so
- * a slow server never disables the buttons.
+ * The state of the user app: the open identity with its messages and contacts, or its enrolment;
+ * the draft, and the last message to the user. Service calls run off the UI thread, one at a time:
+ * the user's actions under [busy], the background checks under [syncing] or alone, so a slow
+ * server never disables the buttons.
  */
 class UserModel(private val scope: CoroutineScope) {
     var service: UserService? by mutableStateOf(null)
@@ -49,6 +62,20 @@ class UserModel(private val scope: CoroutineScope) {
         private set
     /** A token identity closed because its token was pulled out, until the user dismisses it. */
     var tokenRemoved: Boolean by mutableStateOf(false)
+    /** The open identity whose enrolment runs, where it stood at the last check, and when. */
+    var enrolment: Enrolment? by mutableStateOf(null)
+        private set
+    var enrolState: EnrolmentState? by mutableStateOf(null)
+        private set
+    var enrolCheckedAt: Long? by mutableStateOf(null)
+        private set
+    /** The step of a starting enrolment: 0 making keys, 1 sending the requests. */
+    var enrolStep: Int by mutableStateOf(0)
+        private set
+    /** An enrolment that ended refused or expired, until the user starts again. */
+    var ended: Ended? by mutableStateOf(null)
+    /** The identity has just been issued: the inbox greets the user. */
+    var welcome: Boolean by mutableStateOf(false)
     /** When the last mail check succeeded, in epoch seconds. */
     var checkedAt: Long? by mutableStateOf(null)
         private set
@@ -57,7 +84,7 @@ class UserModel(private val scope: CoroutineScope) {
     private val calls = Mutex()
     private var lastSyncError: String? = null
 
-    /** Runs `block` off the UI thread under [busy]; `onDone` runs on it when the block succeeded. */
+    /** Runs `block` off the UI thread under [busy]; `onDone` runs on it when the block succeeds. */
     private fun work(what: String, onDone: () -> Unit = {}, block: suspend () -> String?) {
         if (busy) return
         busy = true
@@ -66,12 +93,14 @@ class UserModel(private val scope: CoroutineScope) {
                 message = calls.withLock { withContext(Dispatchers.IO) { block() } }
                 onDone()
             } catch (e: Exception) {
-                message = "$what failed: ${e.message ?: e.toString()}"
+                message = "$what failed: ${e.text}"
             } finally {
                 busy = false
             }
         }
     }
+
+    private fun current() = service ?: error("no identity open")
 
     /** Shows `s`'s messages and contacts if it is the open service, or `adopt`s it as that. */
     private suspend fun refresh(s: UserService, adopt: Boolean = false) {
@@ -87,29 +116,89 @@ class UserModel(private val scope: CoroutineScope) {
         }
     }
 
-    /** A new identity from the CA's identity file and its passphrase, kept in `dir`; it opens at once. */
-    fun importIdentity(file: File, dir: File, passphrase: String) = work("Import") {
-        val s = UserService.importIdentity(dir, file, passphrase)
-        adopt(s)
-        "Imported ${s.displayName} into ${dir.absolutePath}"
+    /** The identity in `dir`, opened with its passphrase or token PIN; a pending one shows that. */
+    fun open(dir: File, secret: String) = work("Open") {
+        if (isPending(dir)) {
+            val e = Enrolment.open(dir, secret)
+            withContext(Dispatchers.Main) { enrolment = e }
+            runCatching { checkLocked(e) }.exceptionOrNull()?.let { "Check failed: ${it.text}" }
+        } else {
+            adopt(UserService.open(dir, secret))
+            null
+        }
     }
 
-    /** The identity in `dir`, opened with its passphrase. */
-    fun open(dir: File, passphrase: String) = work("Open") {
-        adopt(UserService.open(dir, passphrase))
-        null
+    // ---- Enrolment (5.3) ----
+
+    /** 5.3.2: the invitation of the code on the server of `server`. */
+    fun find(server: ServerProfile, code: String, onFound: (Found) -> Unit) {
+        var found: Found? = null
+        work("Finding the invitation", onDone = { found?.let(onFound) }) {
+            found = Enrolment.find(server, code)
+            null
+        }
     }
 
-    /** The identity on the token plugged in, set up from its handover `file` in the new `dir`. */
-    fun setUpToken(file: File, dir: File, pin: String) = work("Set up") {
-        adopt(UserService.setUpToken(dir, file, pin))
-        null
+    /** 5.3.4 into the new folder `dir`: keys made, requests saved and sent; then the CA's turn. */
+    fun enrol(dir: File, server: ServerProfile, found: Found, token: Boolean, secret: String) {
+        enrolStep = 0
+        work("Enrolment") {
+            val e = Enrolment.start(dir, server, found, token, secret)
+            withContext(Dispatchers.Main) { enrolStep = 1 }
+            val sent = runCatching { e.submitRequests() }
+            withContext(Dispatchers.Main) {
+                enrolment = e
+                enrolState = if (sent.isSuccess) EnrolmentState.Requested else EnrolmentState.Invited
+                enrolCheckedAt = sent.getOrNull()?.let { epochNow() }
+            }
+            sent.exceptionOrNull()?.let { "Sending the request failed: ${it.message}; it is sent again on the next check" }
+        }
     }
 
-    /** The token identity in `dir`, opened with the token's PIN. */
-    fun openToken(dir: File, pin: String) = work("Open") {
-        adopt(UserService.openToken(dir, pin))
-        null
+    /** Where the enrolment stands, and what follows on its own: the answer, issue, or the end. */
+    fun checkEnrolment(quiet: Boolean = false) {
+        val e = enrolment ?: return
+        if (busy) return
+        if (!quiet) {
+            work("Check") { checkLocked(e); null }
+            return
+        }
+        scope.launch {
+            if (!calls.tryLock()) return@launch
+            try {
+                checkLocked(e)
+            } catch (x: Exception) {
+                message = "Check failed: ${x.text}"
+            } finally {
+                calls.unlock()
+            }
+        }
+    }
+
+    /** One check of `e`, under [calls]: issued, it opens; refused or expired, the keys go. */
+    private suspend fun checkLocked(e: Enrolment) {
+        val state = withContext(Dispatchers.IO) { e.check() }
+        when (state) {
+            EnrolmentState.Issued -> {
+                val s = withContext(Dispatchers.IO) { e.issue() }
+                withContext(Dispatchers.Main) {
+                    enrolment = null
+                    welcome = true
+                }
+                adopt(s)
+            }
+            is EnrolmentState.Rejected, EnrolmentState.Expired -> {
+                withContext(Dispatchers.IO) { e.end() }
+                withContext(Dispatchers.Main) {
+                    enrolment = null
+                    ended = Ended(e.pending.displayName, (state as? EnrolmentState.Rejected)?.let { refusal(it.info) })
+                }
+            }
+            else -> withContext(Dispatchers.Main) {
+                enrolState = state
+                enrolCheckedAt = epochNow()
+            }
+        }
     }
 
     /**
@@ -117,20 +206,23 @@ class UserModel(private val scope: CoroutineScope) {
      * says it is gone. Any other failure of the check leaves the identity open.
      */
     fun checkToken() {
-        val s = service ?: return
-        if (s.token == null || busy) return
+        val s = service
+        val e = enrolment
+        if ((s?.token ?: e?.token) == null || busy) return
         scope.launch {
-            val check = runCatching { calls.withLock { withContext(Dispatchers.IO) { s.tokenPresent() } } }
+            val check = runCatching {
+                calls.withLock { withContext(Dispatchers.IO) { s?.tokenPresent() ?: e?.tokenPresent() ?: true } }
+            }
             val text = check.exceptionOrNull()?.message ?: ""
             val gone = check.getOrNull() == false || "not present" in text || "was removed" in text
-            if (gone && service === s && !busy) {
+            if (gone && service === s && enrolment === e && !busy) {
                 close()
                 tokenRemoved = true
             }
         }
     }
 
-    /** Makes `s` the open identity; it is closed if that fails, as when the window went meanwhile. */
+    /** Makes `s` the open identity; closed if that fails, as when the window went meanwhile. */
     private suspend fun adopt(s: UserService) {
         try {
             refresh(s, adopt = true)
@@ -149,14 +241,24 @@ class UserModel(private val scope: CoroutineScope) {
             calls.withLock {
                 service?.close()
                 service = null
+                enrolment?.close()
+                enrolment = null
             }
         }
     }
 
     /** Closes the identity once no action runs; a mail check in flight finishes first. */
     fun close() {
-        val s = service ?: return
         if (busy) return
+        enrolment?.let { e ->
+            enrolment = null
+            enrolState = null
+            enrolCheckedAt = null
+            message = null
+            scope.launch { calls.withLock { withContext(Dispatchers.IO) { e.close() } } }
+        }
+        val s = service ?: return
+        welcome = false
         service = null
         messages.clear()
         contacts.clear()
@@ -185,7 +287,7 @@ class UserModel(private val scope: CoroutineScope) {
                     }
                 } ?: return@launch
                 lastSyncError = null
-                checkedAt = java.time.Instant.now().epochSecond
+                checkedAt = epochNow()
                 val text = listOfNotNull(
                     "${r.received} new message(s)".takeIf { r.received > 0 },
                     "${r.failed.size} rejected: ${r.failed.joinToString("; ")}".takeIf { r.failed.isNotEmpty() },
@@ -194,7 +296,7 @@ class UserModel(private val scope: CoroutineScope) {
                 if (text.isNotEmpty() && service === s) message = text
             } catch (e: Exception) {
                 // a server that stays down is reported once, not every 30 seconds
-                val text = "Checking mail failed: ${e.message ?: e.toString()}"
+                val text = "Checking mail failed: ${e.text}"
                 if (text != lastSyncError && service === s) message = text
                 lastSyncError = text
             } finally {
@@ -210,7 +312,7 @@ class UserModel(private val scope: CoroutineScope) {
         val subject = draft.subject
         val body = draft.body
         work("Send", onSent) {
-            val s = service ?: error("no identity open")
+            val s = current()
             s.send(to, subject, body, files)
             withContext(Dispatchers.Main) { draft.clear() }
             // the message is sent whatever the mail check that shows it in Sent does
@@ -230,27 +332,27 @@ class UserModel(private val scope: CoroutineScope) {
             try {
                 calls.withLock { withContext(Dispatchers.IO) { if (service === s) s.markRead(m) } }
             } catch (e: Exception) {
-                message = "Marking as read failed: ${e.message ?: e.toString()}"
+                message = "Marking as read failed: ${e.text}"
             }
         }
     }
 
     fun addContact(userId: String, onDone: () -> Unit) = work("Contact", onDone) {
-        val s = service ?: error("no identity open")
+        val s = current()
         val c = s.addContact(userId)
         refresh(s)
         "Added ${c.displayName}"
     }
 
     fun removeContact(userId: String) = work("Contact") {
-        val s = service ?: error("no identity open")
+        val s = current()
         s.removeContact(userId)
         refresh(s)
         null
     }
 
     fun saveAttachment(m: StoredMessage, a: StoredAttachment, to: File) = work("Save") {
-        val s = service ?: error("no identity open")
+        val s = current()
         require(!to.exists()) { "${to.absolutePath} exists; choose another name" }
         s.attachmentFile(m, a).copyTo(to)
         "Saved ${to.absolutePath}"

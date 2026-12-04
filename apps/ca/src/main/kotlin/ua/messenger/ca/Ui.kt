@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -48,6 +49,8 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.addPathNodes
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -62,7 +65,7 @@ import java.awt.FileDialog
 import java.awt.Frame
 import java.io.File
 
-// The look both apps share (design "Foundations"); the user app holds the same file.
+// The look both apps share (design "Foundations"); the user app holds a copy of this file.
 
 object C {
     val window = Color(0xFFF4F5F7)
@@ -105,7 +108,6 @@ enum class Glyph(val path: String) {
     WARNING("M8 2 14.5 13.5h-13zM8 6.5v3.5M8 12v.01"),
     ERROR("M1.5 8a6.5 6.5 0 1 0 13 0a6.5 6.5 0 1 0-13 0M5.5 5.5l5 5M10.5 5.5l-5 5"),
     FOLDER("M2 4.5A1.5 1.5 0 0 1 3.5 3h3l1.5 1.5h4.5A1.5 1.5 0 0 1 14 6v6a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 12z"),
-    FILE("M4 2h5l3 3v9H4zM9 2v3h3"),
     SAVE("M8 2v8M4.5 6.5 8 10l3.5-3.5M2.5 11.5v1a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1v-1"),
     UPLOAD("M8 10V2M4.5 5.5 8 2l3.5 3.5M2.5 10.5v2a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1v-2"),
     REFRESH("M13 8a5 5 0 1 1-1.5-3.6M13 2.5v3h-3"),
@@ -114,12 +116,9 @@ enum class Glyph(val path: String) {
         "M7 5.5h5a1.5 1.5 0 0 1 1.5 1.5v5a1.5 1.5 0 0 1-1.5 1.5h-5a1.5 1.5 0 0 1-1.5-1.5v-5a1.5 1.5 0 0 1 1.5-1.5z" +
             "M10.5 5.5v-2a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2",
     ),
-    WRITE("M11 2.5l2.5 2.5L6 12.5H3.5V10z"),
-    REPLY("M6.5 4 2.5 8l4 4M2.5 8h7a4 4 0 0 1 4 4v.5"),
-    SHIELD("M8 1.5 13 3.5v4c0 3-2.2 5.2-5 6.5-2.8-1.3-5-3.5-5-6.5v-4zM5.5 8.5h5"),
-    SEND("M14 2 2 7l5 2 2 5zM7 9l7-7"),
+    EYE("M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8zM6 8a2 2 0 1 0 4 0a2 2 0 1 0-4 0"),
+    EYE_OFF("M2 2l12 12M6.6 3.7A6.8 6.8 0 0 1 8 3.5C12 3.5 14.5 8 14.5 8a12 12 0 0 1-1.9 2.5M4.2 4.9C2.5 6.1 1.5 8 1.5 8S4 12.5 8 12.5a6.5 6.5 0 0 0 3-.7M6.6 6.6a2 2 0 0 0 2.8 2.8"),
     INBOX("M2 9h3.5l1 2h3l1-2H14M3.5 3.5h9L14 9v3.5a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V9z"),
-    ATTACH("M10.5 4.5 5.8 9.2a2 2 0 1 0 2.8 2.8l5-5a3.3 3.3 0 0 0-4.7-4.7l-5.4 5.4"),
     SERVER(
         "M3 2.5h10a1 1 0 0 1 1 1v2.5a1 1 0 0 1-1 1h-10a1 1 0 0 1-1-1v-2.5a1 1 0 0 1 1-1z" +
             "M3 9h10a1 1 0 0 1 1 1v2.5a1 1 0 0 1-1 1h-10a1 1 0 0 1-1-1v-2.5a1 1 0 0 1 1-1zM4.5 4.75h.01M4.5 11.25h.01",
@@ -181,7 +180,7 @@ fun AppTheme(content: @Composable () -> Unit) {
             labelMedium = t(12, 16, FontWeight.Medium),
         ),
     ) {
-        // a mouse-driven desktop app: no 48 dp touch padding, which also misaligns buttons beside fields
+        // a mouse-driven desktop app: no 48 dp touch padding, which misaligns buttons beside fields
         CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 0.dp, content = content)
     }
 }
@@ -228,6 +227,14 @@ fun Destructive(text: String, enabled: Boolean = true, onClick: () -> Unit) {
 @Composable
 fun Quiet(text: String, enabled: Boolean = true, icon: Glyph? = null, onClick: () -> Unit) {
     TextButton(onClick, HEIGHT, enabled, SHAPE, contentPadding = PaddingValues(horizontal = 12.dp)) { ButtonLabel(text, icon) }
+}
+
+/** An icon-only button; `description` names it for accessibility. */
+@Composable
+fun IconAction(glyph: Glyph, description: String, enabled: Boolean = true, onClick: () -> Unit) {
+    TextButton(onClick, Modifier.size(28.dp), enabled, SHAPE, contentPadding = PaddingValues(0.dp)) {
+        Icon(glyph.vector, description, Modifier.size(14.dp), C.ink2)
+    }
 }
 
 @Composable
@@ -297,6 +304,16 @@ fun FolderField(label: String, value: String, folder: Boolean = true, onChange: 
             Secondary("Choose…") { choose(label, folder)?.let { onChange(it.absolutePath) } }
         }
     }
+}
+
+/** A toggle in a row of filters. */
+@Composable
+fun FilterChip(text: String, selected: Boolean, onClick: () -> Unit) {
+    Box(
+        Modifier.background(if (selected) C.accentTint else C.surface, CircleShape)
+            .border(1.dp, if (selected) C.accent else C.line, CircleShape)
+            .clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 4.dp),
+    ) { Text(text, color = if (selected) C.accent else C.ink2, style = MaterialTheme.typography.labelMedium) }
 }
 
 /** A status pill. */
@@ -376,7 +393,30 @@ fun TopBar(content: @Composable RowScope.() -> Unit) {
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             content = content,
         )
-        Box(Modifier.fillMaxWidth().height(1.dp).background(C.divider))
+        Rule()
+    }
+}
+
+/** A hairline across the width. */
+@Composable
+fun Rule(color: Color = C.divider) = Box(Modifier.fillMaxWidth().height(1.dp).background(color))
+
+/** A row of a table, its header too; cells set their own widths. */
+@Composable
+fun TableRow(vertical: Dp = 8.dp, content: @Composable RowScope.() -> Unit) = Row(
+    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = vertical),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(12.dp),
+    content = content,
+)
+
+/** An identifier grouped by 4 and selectable, with a button that copies it without spaces. */
+@Composable
+fun CopyText(text: String, description: String, modifier: Modifier = Modifier, color: Color = C.ink, copy: Boolean = true) {
+    val clipboard = LocalClipboardManager.current
+    Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        SelectionContainer(Modifier.weight(1f, fill = false)) { Text(grouped(text), color = color, style = MONO) }
+        if (copy) IconAction(Glyph.COPY, description) { clipboard.setText(AnnotatedString(text)) }
     }
 }
 
@@ -440,14 +480,14 @@ fun ChoiceCard(text: String, icon: Glyph, primary: Boolean, modifier: Modifier, 
 
 /** A sheet over the screen; the scrim swallows clicks. */
 @Composable
-fun Sheet(title: String, onClose: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+fun Sheet(title: String, onClose: () -> Unit, width: Dp = 520.dp, content: @Composable ColumnScope.() -> Unit) {
     Box(
         Modifier.fillMaxSize().background(Color(0x66171A20))
             .clickable(remember { MutableInteractionSource() }, indication = null) {},
         contentAlignment = Alignment.Center,
     ) {
         Column(
-            Modifier.width(520.dp).background(C.surface, RoundedCornerShape(12.dp)).padding(24.dp),
+            Modifier.width(width).background(C.surface, RoundedCornerShape(12.dp)).padding(24.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -456,15 +496,6 @@ fun Sheet(title: String, onClose: () -> Unit, content: @Composable ColumnScope.(
             }
             content()
         }
-    }
-}
-
-/** Initials in a circle. */
-@Composable
-fun Avatar(name: String) {
-    val initials = name.split(' ').filter { it.isNotBlank() }.take(2).joinToString("") { it.take(1).uppercase() }
-    Box(Modifier.size(36.dp).background(C.accentTint, CircleShape), contentAlignment = Alignment.Center) {
-        Text(initials, color = C.accent, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
     }
 }
 

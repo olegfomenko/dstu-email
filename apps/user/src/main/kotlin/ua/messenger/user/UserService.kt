@@ -22,32 +22,10 @@ import ua.messenger.protocol.encodeLookup
 import ua.messenger.protocol.nowSeconds
 import ua.messenger.protocol.openAttachment
 import ua.messenger.protocol.openMessage
-import ua.messenger.protocol.tokens
 import ua.messenger.protocol.uploadBlobPath
 import ua.messenger.protocol.userIdFromText
 import ua.messenger.protocol.userIdText
 import ua.messenger.protocol.Contact as Pair
-
-/** The token's PKCS #11 library: beside libprotocol in a packaged app, else the vendored one. */
-val SISP11: String = System.getProperty("compose.application.resources.dir")?.let { File(it, "libsisp11.dylib").path }
-    ?: System.getProperty("sisp11.path") ?: "libsisp11.dylib"
-
-/**
- * Held around every use of [SISP11] that loads the library: two at once (the token check polling
- * while an identity opens) would finalize it under the other.
- */
-val TOKEN_LOCK = Any()
-
-/** What a token call failed with, in the words the user needs; anything else as it came. */
-fun tokenMessage(e: Exception): String {
-    val text = e.message ?: e.toString()
-    return when {
-        "PIN is incorrect" in text -> "wrong PIN"
-        "is “locked”" in text -> "the token is locked; contact your CA, as re-enrolment gives you a new UserID"
-        "already been initialized" in text -> "the token is open in another window"
-        else -> text
-    }
-}
 
 /** What a sync did: messages stored, the ones that failed 5.8.1 with the reason, more waiting. */
 data class SyncResult(val received: Int, val failed: List<String>, val more: Boolean)
@@ -61,7 +39,7 @@ private const val MAX_CLOCK_OFFSET = 3600L
 /** OuterHeader.blobIds holds at most 32 (transport rule 9). */
 private const val MAX_ATTACHMENTS = 32
 
-/** TTL of 5.12.1: the server deletes a message this long after its date, and so does the app (R7). */
+/** TTL of 5.12.1: the server deletes a message this long after its date, and the app too (R7). */
 const val TTL_SECONDS = 24 * 3600L
 
 /** Mailbox pages one sync reads at most (100 entries each). */
@@ -76,110 +54,42 @@ private const val MAX_BLOB = 64 shl 20
  * exporter, contacts by UserID, sending (submit, then the blobs), and the mailbox sync that opens
  * every new message at once, since 5.8.1 accepts a message only within the TTL of its date.
  */
-class UserService private constructor(val dir: File, private val store: KeyStore) : AutoCloseable {
+class UserService internal constructor(val dir: File, private val store: KeyStore) : AutoCloseable {
     companion object {
         /**
-         * Imports the identity file `file` into the folder `dir` with its `passphrase`: the profile
-         * checked as [unpackIdentity] does, the store opened, which must hold both certificates' keys.
+         * The identity in `dir`, opened with its passphrase, or with the token's PIN for a token
+         * identity. The token must hold exactly the two certificates of the profile, so that
+         * another token cannot stand in for it, and their keys (5.2.15).
          */
-        fun importIdentity(dir: File, file: File, passphrase: String): UserService {
-            val key = identityKey(file, passphrase)
-            unpackIdentity(dir, file, key)
+        fun open(dir: File, secret: String): UserService {
+            require(File(dir, PROFILE_FILE).exists()) { "${dir.absolutePath} holds no identity" }
+            val store = openStore(dir, secret)
             return try {
-                withKey(dir, key).also { s ->
-                    val missing = listOf(s.certSig, s.certEnc).any { s.store.publicPoint(certificateInfo(it).ski) == null }
-                    if (missing) {
-                        s.close()
-                        error("the key store does not hold the keys of the certificates")
-                    }
-                }
-            } catch (e: Exception) {
-                removeIdentityFiles(dir)
-                throw e
-            }
-        }
-
-        /** The imported identity in `dir`, opened with its passphrase. */
-        fun open(dir: File, passphrase: String): UserService {
-            require(dir.isAbsolute) { "choose the folder with Choose…" }
-            // a missing store would open empty under any passphrase
-            require(listOf(KEYS_FILE, PROFILE_FILE, KDF_FILE).all { File(dir, it).exists() }) {
-                "${dir.absolutePath} holds no identity"
-            }
-            return try {
-                withKey(dir, folderKey(dir, passphrase))
-            } catch (e: FfiException.Protocol) {
-                throw IllegalArgumentException("wrong passphrase, or the key store is damaged or open elsewhere", e)
-            }
-        }
-
-        /**
-         * Sets up the identity on the token plugged in from its handover `file`, in the new folder
-         * `dir`, and opens it with `pin`; nothing stays in `dir` if that fails.
-         */
-        fun setUpToken(dir: File, file: File, pin: String): UserService = synchronized(TOKEN_LOCK) {
-            val token = tokens(SISP11).singleOrNull() ?: error("plug in exactly one token")
-            unpackHandover(dir, file, token.serial)
-            try {
-                withToken(dir, pin, "the handover file does not match this token: its certificates are not the token's")
-            } catch (e: Exception) {
-                removeIdentityFiles(dir)
-                throw e
-            }
-        }
-
-        /** The token identity in `dir`, opened with the token's `pin`. */
-        fun openToken(dir: File, pin: String): UserService = synchronized(TOKEN_LOCK) {
-            require(dir.isAbsolute) { "choose the folder with Choose…" }
-            require(tokenSerial(dir) != null && File(dir, PROFILE_FILE).exists()) {
-                "${dir.absolutePath} holds no token identity"
-            }
-            withToken(dir, pin, "this token does not hold this identity")
-        }
-
-        /**
-         * The service over the token, which must hold exactly the two certificates of the profile
-         * in `dir`, so that neither another token nor another handover file can stand in for them.
-         */
-        private fun withToken(dir: File, pin: String, mismatch: String): UserService {
-            val store = try {
-                KeyStore.token(SISP11, pin)
-            } catch (e: FfiException) {
-                throw IllegalArgumentException(tokenMessage(e), e)
-            }
-            return try {
-                val profile = loadProfile(dir)
-                val held = runCatching {
-                    listOf(KeyUsage.SIGN, KeyUsage.DERIVE).map { store.certificate(it).der.toHexString() }
-                }.getOrNull()
-                require(held == listOf(profile.certSig, profile.certEnc)) { mismatch }
-                // 5.2.15: each certificate's key pair must be on the token too
-                val keys = listOf(profile.certSig, profile.certEnc).all {
-                    store.publicPoint(certificateInfo(it.hexToByteArray()).ski) != null
-                }
-                require(keys) { "the token holds the certificates but not their keys; contact your CA" }
+                if (tokenSerial(dir) != null) requireOnToken(store, loadProfile(dir))
                 UserService(dir, store)
             } catch (e: Exception) {
-                store.close()
+                closeStore(dir, store)
                 throw e
             }
         }
 
-        /** The service over the store under `key`; the store is closed again if the rest fails. */
-        private fun withKey(dir: File, key: ByteArray): UserService {
-            val store = KeyStore.open(File(dir, KEYS_FILE).path, key)
-            return try {
-                UserService(dir, store)
-            } catch (e: Exception) {
-                store.close()
-                throw e
+        /** The token `store` holds exactly the profile's two certificates, and their keys. */
+        private fun requireOnToken(store: KeyStore, profile: Profile) {
+            val held = runCatching {
+                listOf(KeyUsage.SIGN, KeyUsage.DERIVE).map { store.certificate(it).der.toHexString() }
+            }.getOrNull()
+            require(held == listOf(profile.certSig, profile.certEnc)) { "this token does not hold this identity" }
+
+            val keys = listOf(profile.certSig, profile.certEnc).all {
+                store.publicPoint(certificateInfo(it.hexToByteArray()).ski) != null
             }
+            require(keys) { "the token holds the certificates but not their keys; contact your CA" }
         }
     }
 
     val profile = loadProfile(dir)
     val state = loadState(dir)
-    /** The serial number of the token the keys are on; null for an identity file. */
+    /** The serial number of the token the keys are on; null for keys in a file. */
     val token = tokenSerial(dir)
     val displayName = certificateInfo(profile.certSig.hexToByteArray()).displayName ?: profile.userId
     private val certSig = profile.certSig.hexToByteArray()
@@ -223,7 +133,7 @@ class UserService private constructor(val dir: File, private val store: KeyStore
         }
     }
 
-    /** senderRevoked is the API's one answer, on any call, for a user the directory does not list. */
+    /** senderRevoked is the API's answer, on any call, for a user the directory does not list. */
     private fun notListed(e: ServerException): Exception =
         if (e.status == 403 && e.reason == "SenderRevoked") {
             IllegalStateException(
@@ -241,7 +151,7 @@ class UserService private constructor(val dir: File, private val store: KeyStore
         return decodeLookup(body, ids, caRoot, now())
     }
 
-    /** Adds the user `userId`, pasted with or without spaces, once the directory lists a valid pair. */
+    /** Adds the user `userId`, pasted with or without spaces, once the directory lists them. */
     fun addContact(userId: String): Contact {
         val id = userId.filter { !it.isWhitespace() }
         require(id != profile.userId) { "that is your own UserID" }
@@ -263,16 +173,19 @@ class UserService private constructor(val dir: File, private val store: KeyStore
     fun send(to: List<String>, subject: String, body: String, files: List<File>) {
         require(files.size <= MAX_ATTACHMENTS) { "at most $MAX_ATTACHMENTS attachments" }
         files.firstOrNull { it.length() > MAX_BLOB }?.let { error("${it.name} is larger than 64 MiB") }
+
         val pairs = lookup(to)
         val missing = to - pairs.map { userIdText(it.userId) }.toSet()
         check(missing.isEmpty()) {
             val names = missing.map { id -> state.contacts.find { it.userId == id }?.displayName ?: id }
             "not listed on the server (revoked, expired, or issued by another CA): ${names.joinToString()}"
         }
+
         val attachments = files.map {
             FileData(it.name, Files.probeContentType(it.toPath()) ?: "application/octet-stream", it.readBytes())
         }
         val out = composeMessage(store, certSig, certEnc, caRoot, now(), pairs, subject, body, attachments)
+
         session { http.post("/v1/messages", out.envelope, it) }
         try {
             for (blob in out.blobs) session { http.put(uploadBlobPath(blob.blobId), blob.data, it) }
@@ -304,6 +217,7 @@ class UserService private constructor(val dir: File, private val store: KeyStore
                 failed += "${id.toHexString()}: ${e.message}"
             }
         }
+
         var pages = 0
         do {
             if (++pages > MAX_PAGES) return SyncResult(received, failed, more = true)
@@ -311,23 +225,27 @@ class UserService private constructor(val dir: File, private val store: KeyStore
             val page = decodeListMessages(list)
             // a server that never moves the cursor on cannot keep the sync running
             if (page.more && page.cursor.toLong() <= state.cursor) throw IOException("the mailbox cursor did not advance")
+
             val opened = mutableListOf<ReceivedMessage>()
             for (entry in page.entries) permanent(entry.messageId) { fetch(entry.messageId)?.let { opened += it } }
+
             // check 11 for the whole page: one lookup per 64 senders
             val senders = opened.map { userIdText(it.sender) }.distinct()
             val directory = senders.chunked(64).flatMap { lookup(it) }.associateBy { userIdText(it.userId) }
             for (m in opened) permanent(m.messageId) { store(m, directory[userIdText(m.sender)]); received++ }
+
             state.cursor = page.cursor.toLong()
             state.save(dir)
         } while (page.more)
         return SyncResult(received, failed, more = false)
     }
 
-    private fun messageFile(id: ByteArray) = File(messagesDir, "${id.toHexString()}.json")
+    /** A stored message's file, by its hex `messageId`; its attachments go in the folder `id`. */
+    private fun messageFile(id: String) = File(messagesDir, "$id.json")
 
     /** Checks 1 to 10 of one listed message; `null` if it was stored before (check 12). */
     private fun fetch(messageId: ByteArray): ReceivedMessage? {
-        if (messageFile(messageId).exists()) return null
+        if (messageFile(messageId.toHexString()).exists()) return null
         val envelope = session { http.post("/v1/messages/fetch", encodeFetchMessage(messageId), it, MAX_MESSAGE) }
         val m = try {
             openMessage(store, certEnc, caRoot, now(), envelope)
@@ -342,28 +260,7 @@ class UserService private constructor(val dir: File, private val store: KeyStore
     private fun store(m: ReceivedMessage, listed: Pair?) {
         if (listed == null || !listed.certSig.contentEquals(m.senderCertSig)) throw Rejected("sender revoked")
         val id = m.messageId.toHexString()
-        // attachments go to a scratch folder first, renamed into place once all of them are in
-        val part = File(messagesDir, "$id.part").apply { deleteRecursively(); mkdirs() }
-        val attachments = try {
-            m.attachments.map { a ->
-                val blob = session { http.post("/v1/blobs/fetch", encodeFetchBlob(a.blobId), it, MAX_BLOB) }
-                // the index keeps names unique; the rest is a short, safe hint of the sender's name
-                val name = "${a.index}-${a.name.replace(Regex("[^A-Za-z0-9._-]"), "_").take(60)}"
-                val data = try {
-                    openAttachment(a, blob)
-                } catch (e: FfiException.Protocol) {
-                    throw Rejected("attachment ${a.name}: ${e.message}")
-                }
-                File(part, name).writeBytes(data)
-                StoredAttachment(a.name, a.mediaType, a.size.toLong(), name)
-            }
-        } catch (e: Exception) {
-            part.deleteRecursively()
-            throw e
-        }
-        val folder = File(messagesDir, id)
-        folder.deleteRecursively()
-        if (!part.renameTo(folder)) throw IOException("cannot store message $id")
+        val attachments = storeAttachments(m, id)
         StoredMessage(
             id = id,
             from = userIdText(m.sender),
@@ -374,20 +271,50 @@ class UserService private constructor(val dir: File, private val store: KeyStore
             body = m.body,
             attachments = attachments,
             read = userIdText(m.sender) == profile.userId,
-        ).save(messageFile(m.messageId))
+        ).save(messageFile(id))
+    }
+
+    /**
+     * The attachments of `m`, fetched and opened into the folder `id`: a scratch folder first,
+     * renamed into place once all of them are in.
+     */
+    private fun storeAttachments(m: ReceivedMessage, id: String): List<StoredAttachment> {
+        val part = File(messagesDir, "$id.part").apply { deleteRecursively(); mkdirs() }
+        val attachments = try {
+            m.attachments.map { a ->
+                val blob = session { http.post("/v1/blobs/fetch", encodeFetchBlob(a.blobId), it, MAX_BLOB) }
+                val data = try {
+                    openAttachment(a, blob)
+                } catch (e: FfiException.Protocol) {
+                    throw Rejected("attachment ${a.name}: ${e.message}")
+                }
+                // the index keeps names unique; the rest is a short, safe hint of the sender's name
+                val name = "${a.index}-${a.name.replace(Regex("[^A-Za-z0-9._-]"), "_").take(60)}"
+                File(part, name).writeBytes(data)
+                StoredAttachment(a.name, a.mediaType, a.size.toLong(), name)
+            }
+        } catch (e: Exception) {
+            part.deleteRecursively()
+            throw e
+        }
+
+        val folder = File(messagesDir, id)
+        folder.deleteRecursively()
+        if (!part.renameTo(folder)) throw IOException("cannot store message $id")
+        return attachments
     }
 
     /** Records that the user opened `m`, unless it was deleted meanwhile. */
     fun markRead(m: StoredMessage) {
-        val file = File(messagesDir, "${m.id}.json")
+        val file = messageFile(m.id)
         if (file.exists()) m.copy(read = true).save(file)
     }
 
-    /** R7: local copies go once the TTL of their date passed, with their attachments; returns how many. */
+    /** R7: local copies go once the TTL of their date passed, with their attachments; how many. */
     fun deleteExpired(): Int {
         val old = messages().filter { it.date + TTL_SECONDS <= now().toLong() }
         for (m in old) {
-            if (!File(messagesDir, "${m.id}.json").delete()) throw IOException("cannot delete message ${m.id}")
+            if (!messageFile(m.id).delete()) throw IOException("cannot delete message ${m.id}")
             File(messagesDir, m.id).deleteRecursively()
         }
         return old.size
@@ -399,14 +326,14 @@ class UserService private constructor(val dir: File, private val store: KeyStore
             ?.mapNotNull { runCatching { loadMessage(it) }.getOrNull() }
             ?.sortedByDescending { it.date } ?: emptyList()
 
-    fun attachmentFile(message: StoredMessage, attachment: StoredAttachment) = File(File(messagesDir, message.id), attachment.file)
+    fun attachmentFile(message: StoredMessage, attachment: StoredAttachment) =
+        File(File(messagesDir, message.id), attachment.file)
 
     /** Whether the token is still plugged in; only for a token identity. */
     fun tokenPresent(): Boolean = store.tokenPresent()
 
     override fun close() {
         http.close()
-        // a token store finalizes the library, which must not overlap another window loading it
-        if (token != null) synchronized(TOKEN_LOCK) { store.close() } else store.close()
+        closeStore(dir, store)
     }
 }

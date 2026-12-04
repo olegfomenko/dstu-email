@@ -14,13 +14,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -31,21 +27,24 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import java.io.File
 import java.time.Instant
+import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.delay
-import ua.messenger.protocol.RevocationReason
 
 private val DATE: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd").withZone(ZoneOffset.UTC)
+private val DATE_TIME: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").withZone(ZoneId.systemDefault())
 
-private fun date(seconds: Long): String = DATE.format(Instant.ofEpochSecond(seconds))
+/** A day, in UTC as certificates count it. */
+fun date(seconds: Long): String = DATE.format(Instant.ofEpochSecond(seconds))
 
-private fun date(seconds: ULong): String = date(seconds.toLong())
+fun date(seconds: ULong): String = date(seconds.toLong())
+
+/** A moment, in the operator's time zone. */
+fun dateTime(seconds: Long): String = DATE_TIME.format(Instant.ofEpochSecond(seconds))
 
 /** The screens before a CA is open. */
 private enum class Start { CHOOSE, CREATE, OPEN }
@@ -196,217 +195,145 @@ private fun OpenScreen(model: CaModel, back: () -> Unit) {
     }
 }
 
-private enum class Section { USERS, SERVER }
+private enum class Section { USERS, ENROLMENTS, SERVER, TOKEN }
+
+/** The sheet over the workspace, if any. */
+private sealed interface Open {
+    data object Invite : Open
+    class Invited(val invitation: NewInvitation) : Open
+    class Reviewing(val invitation: Invitation) : Open
+    class Revoking(val user: IssuedUser) : Open
+}
+
+/** How often the CA checks its open invitations on its own while connected. */
+private const val CHECK_EVERY_MS = 60_000L
 
 @Composable
 private fun Workspace(model: CaModel) {
     val ca = model.ca ?: return
     var section by remember { mutableStateOf(Section.USERS) }
-    var revoking by remember { mutableStateOf<IssuedUser?>(null) }
-    val info = model.info
-    val name = info?.subject?.removePrefix("CN=") ?: ""
+    var open by remember { mutableStateOf<Open?>(null) }
+    val name = model.info?.subject?.removePrefix("CN=") ?: ""
     val server = model.server
+
+    // the automatic check, while connected
+    LaunchedEffect(server) {
+        while (server != null) {
+            model.check(quiet = true)
+            delay(CHECK_EVERY_MS)
+        }
+    }
 
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
-            TopBar {
-                Breadcrumb(null, "UA Messenger CA")
-                Text("/", color = C.border)
-                Text(name, Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
-                Box(Modifier.clickable { section = Section.SERVER }) {
-                    if (server != null) Chip("Connected · ${server.host}:${server.port}", Tone.GOOD)
-                    else Chip("Not connected", Tone.NEUTRAL)
-                }
-                Destructive("Close CA", enabled = !model.busy) { model.close() }
-            }
+            WorkspaceBar(model, name) { section = Section.SERVER }
             Row(Modifier.fillMaxSize()) {
-                Sidebar {
-                    Text(name, Modifier.padding(horizontal = 12.dp), style = MaterialTheme.typography.titleMedium)
-                    if (info != null) {
-                        Text(
-                            "valid ${date(info.notBefore)} to ${date(info.notAfter)}",
-                            Modifier.padding(horizontal = 12.dp), color = C.ink2, style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
-                    Spacer(Modifier.height(12.dp))
-                    NavItem("Users", Glyph.USERS, model.issued.size, section == Section.USERS) { section = Section.USERS }
-                    NavItem("Server", Glyph.SERVER, null, section == Section.SERVER) { section = Section.SERVER }
-                    Spacer(Modifier.weight(1f))
-                    Secondary("Back up CA…", enabled = !model.busy, modifier = Modifier.fillMaxWidth(), icon = Glyph.UPLOAD) {
-                        choose("Folder for the CA backup", folder = true)?.let { model.backup(it) }
-                    }
-                }
+                WorkspaceSidebar(model, name, section) { section = it }
                 Column(Modifier.weight(1f).fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                     ErrorBanner(model)
-                    model.pendingCrl?.let {
-                        Banner(
-                            "CRL $it is signed but not applied by the server. Until it is uploaded, the revoked users " +
-                                "stay listed.",
-                            Tone.ATTENTION, action = "Upload CRL".takeIf { server != null && !model.busy },
-                            onAction = { model.uploadCrl() },
-                        )
-                    }
+                    PendingCrlBanner(model)
                     when (section) {
-                        Section.USERS -> UsersSection(model, revoke = { revoking = it }) { section = Section.SERVER }
+                        Section.USERS -> UsersSection(
+                            model, invite = { open = Open.Invite }, initToken = { section = Section.TOKEN },
+                            revoke = { open = Open.Revoking(it) },
+                        )
+                        Section.ENROLMENTS -> EnrolmentsSection(
+                            model, invite = { open = Open.Invite }, review = { open = Open.Reviewing(it) },
+                        )
                         Section.SERVER -> ServerSection(model, ca)
+                        Section.TOKEN -> TokenSection(model, invite = { open = Open.Invite }) {
+                            section = Section.USERS
+                            model.tokenRun = null
+                        }
                     }
                 }
             }
         }
-        revoking?.let { RevokeSheet(model, it) { revoking = null } }
+
+        when (val o = open) {
+            null -> {}
+            Open.Invite -> InviteSheet(model, close = { open = null }) { open = Open.Invited(it) }
+            is Open.Invited -> InvitedSheet(o.invitation) {
+                open = null
+                section = Section.ENROLMENTS
+            }
+            is Open.Reviewing -> ReviewSheet(model, o.invitation) { open = null }
+            is Open.Revoking -> RevokeSheet(model, o.user) { open = null }
+        }
     }
 }
 
-/** The register: who was issued, until when, and what is known about each. */
+/** The CA's name, the connection, the last check, Check now and Close CA. */
 @Composable
-private fun ColumnScope.UsersSection(model: CaModel, revoke: (IssuedUser) -> Unit, connect: () -> Unit) {
-    var search by remember { mutableStateOf("") }
-    val clipboard = LocalClipboardManager.current
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("Users", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
-    }
-    if (model.server == null) {
-        Banner("Not connected to the server: CRL uploads need it.", Tone.NEUTRAL, "Connect…", connect)
-    }
-    Field("Search users", search, placeholder = "Search by name or UserID") { search = it }
-    val query = search.filter { !it.isWhitespace() }.lowercase()
-    val users = model.issued.filter {
-        query.isEmpty() || query in it.displayName.lowercase().filter { c -> !c.isWhitespace() } || query in it.userId
-    }
-    Panel(Modifier.fillMaxWidth().weight(1f)) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Box(Modifier.weight(1f)) { SectionLabel("Name") }
-            Box(Modifier.weight(2.2f)) { SectionLabel("UserID") }
-            Box(Modifier.width(96.dp)) { SectionLabel("Valid until") }
-            Box(Modifier.width(196.dp)) { SectionLabel("Status") }
+private fun WorkspaceBar(model: CaModel, name: String, toServer: () -> Unit) {
+    val server = model.server
+    TopBar {
+        Breadcrumb(null, "UA Messenger CA")
+        Text("/", color = C.border)
+        Text(name, Modifier.weight(1f), color = C.ink2, style = MaterialTheme.typography.labelLarge)
+        Box(Modifier.clickable(onClick = toServer)) {
+            if (server != null) Chip("Connected · ${server.host}:${server.port}", Tone.GOOD)
+            else Chip("Not connected", Tone.NEUTRAL)
         }
-        Box(Modifier.fillMaxWidth().height(1.dp).background(C.divider))
-        if (users.isEmpty()) {
-            Box(Modifier.fillMaxWidth().padding(24.dp)) {
-                Hint(if (model.issued.isEmpty()) "No users yet." else "No user matches.")
-            }
+        model.checkedAt?.let { Hint("Checked ${ago(it)}") }
+        Secondary("Check now", enabled = server != null && !model.busy, icon = Glyph.REFRESH) { model.check() }
+        Secondary("Close CA", enabled = !model.busy) { model.close() }
+    }
+}
+
+/** The CA with its validity, the sections, and the backup. */
+@Composable
+private fun WorkspaceSidebar(model: CaModel, name: String, section: Section, go: (Section) -> Unit) {
+    val info = model.info
+    Sidebar {
+        Text(name, Modifier.padding(horizontal = 12.dp), style = MaterialTheme.typography.titleMedium)
+        if (info != null) {
+            Text(
+                "valid ${date(info.notBefore)} to ${date(info.notAfter)}",
+                Modifier.padding(horizontal = 12.dp), color = C.ink2, style = MaterialTheme.typography.bodySmall,
+            )
         }
-        LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
-            items(users, key = { it.userId }) { u ->
-                val ink = if (u.revoked) C.disabled else C.ink
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(u.displayName, color = ink, style = MaterialTheme.typography.labelLarge)
-                    }
-                    Row(Modifier.weight(2.2f), verticalAlignment = Alignment.CenterVertically) {
-                        SelectionContainer(Modifier.weight(1f)) { Text(grouped(u.userId), color = ink, style = MONO) }
-                        Quiet("Copy", icon = Glyph.COPY) { clipboard.setText(AnnotatedString(u.userId)) }
-                    }
-                    Text(date(u.notAfter), Modifier.width(96.dp), color = ink, style = MaterialTheme.typography.bodySmall)
-                    Row(Modifier.width(196.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.weight(1f)) { status(u).let { (text, tone) -> Chip(text, tone) } }
-                        if (!u.revoked) Destructive("Revoke", enabled = !model.busy) { revoke(u) }
-                    }
-                }
-                Box(Modifier.fillMaxWidth().height(1.dp).background(C.sidebar))
-            }
+        Spacer(Modifier.height(12.dp))
+
+        val waiting = model.invitations.count { waitsForReview(model, it) }
+        NavItem("Users", Glyph.USERS, model.issued.size, section == Section.USERS || section == Section.TOKEN) {
+            go(Section.USERS)
+        }
+        NavItem("Enrolments", Glyph.INBOX, waiting.takeIf { it > 0 }, section == Section.ENROLMENTS) { go(Section.ENROLMENTS) }
+        NavItem("Server", Glyph.SERVER, null, section == Section.SERVER) { go(Section.SERVER) }
+        Spacer(Modifier.weight(1f))
+
+        Secondary("Back up CA…", enabled = !model.busy, modifier = Modifier.fillMaxWidth(), icon = Glyph.UPLOAD) {
+            choose("Folder for the CA backup", folder = true)?.let { model.backup(it) }
         }
     }
 }
 
-/** What the register knows: revoked, expired, validity. */
-private fun status(u: IssuedUser): Pair<String, Tone> {
-    val days = (u.notAfter - Instant.now().epochSecond) / 86_400
+/** A signed CRL the server has not applied, until it is uploaded. */
+@Composable
+private fun PendingCrlBanner(model: CaModel) {
+    val number = model.pendingCrl ?: return
+    Banner(
+        "CRL $number is signed but not applied by the server. Until it is uploaded, the revoked users stay listed.",
+        Tone.ATTENTION, action = "Upload CRL".takeIf { model.server != null && !model.busy },
+        onAction = { model.uploadCrl() },
+    )
+}
+
+/** "2 min ago", refreshed while shown. */
+@Composable
+private fun ago(seconds: Long): String {
+    var now by remember { mutableStateOf(Instant.now().epochSecond) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(15_000)
+            now = Instant.now().epochSecond
+        }
+    }
+    val minutes = (now - seconds) / 60
     return when {
-        u.revoked -> "Revoked" to Tone.BAD
-        days < 0 -> "Expired" to Tone.BAD
-        days < 30 -> "Expires in $days d" to Tone.ATTENTION
-        else -> "Issued" to Tone.NEUTRAL
-    }
-}
-
-private fun RevocationReason.label() = name.lowercase().replace('_', ' ').replaceFirstChar { it.uppercase() }
-
-/** 5.4 for one user: the reason, then the CRL signed and uploaded in one step. */
-@Composable
-private fun RevokeSheet(model: CaModel, user: IssuedUser, close: () -> Unit) {
-    var reason by remember { mutableStateOf(RevocationReason.KEY_COMPROMISE) }
-    Sheet("Revoke ${user.displayName}?", onClose = { if (!model.busy) close() }) {
-        Text(grouped(user.userId), style = MONO, color = C.ink2)
-        Column {
-            Label("Reason")
-            RevocationReason.entries.forEach { r ->
-                Row(Modifier.fillMaxWidth().clickable { reason = r }, verticalAlignment = Alignment.CenterVertically) {
-                    RadioButton(selected = reason == r, onClick = { reason = r })
-                    Text(r.label())
-                }
-            }
-        }
-        Hint(
-            if (model.server != null) "The next CRL is signed and uploaded at once; the user leaves the directory."
-            else "Not connected: the CRL is signed now and waits until you upload it.",
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Destructive("Revoke", enabled = !model.busy) { model.revoke(user.userId, reason, close) }
-            Quiet("Cancel", enabled = !model.busy, onClick = close)
-        }
-    }
-}
-
-@Composable
-private fun ServerSection(model: CaModel, ca: CaService) {
-    val current = model.server
-    var host by remember(current) { mutableStateOf(current?.host ?: ca.state.serverName) }
-    var port by remember(current) { mutableStateOf(current?.port?.toString() ?: "8443") }
-
-    Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        Text("Server", style = MaterialTheme.typography.headlineSmall)
-        Panel(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Server files", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                    Secondary("Export…", enabled = !model.busy, icon = Glyph.SAVE) {
-                        choose("Folder for the server files", folder = true)?.let { model.exportServerFiles(it) }
-                    }
-                }
-                Hint(
-                    "ca_root.der, tls-cert.pem and tls-key.pem for ${ca.state.serverName}: put them into the " +
-                        "server's env/ and start it, then connect.",
-                )
-            }
-        }
-        Panel(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Connection", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                    if (current != null) Chip("Connected", Tone.GOOD) else Chip("Not connected", Tone.NEUTRAL)
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Field("Host", host, Modifier.weight(3f), mono = true) { host = it }
-                    Field("Port", port, Modifier.weight(1f), mono = true) { port = it }
-                }
-                Hint("The server's TLS certificate is pinned.")
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    val p = port.toIntOrNull()?.takeIf { it in 1..65535 }
-                    Primary(if (current == null) "Connect" else "Reconnect", enabled = host.isNotBlank() && p != null, busy = model.busy) {
-                        p?.let { model.connect(host.trim(), it) }
-                    }
-                    Quiet("Unset", enabled = !model.busy && current != null) { model.disconnect() }
-                }
-            }
-        }
-        model.lastCrl?.let {
-            Panel(Modifier.fillMaxWidth()) {
-                Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Revocation list", style = MaterialTheme.typography.titleMedium)
-                        Hint("CRL ${ca.state.crlNumber}" + if (model.pendingCrl == null) ", applied by the server" else ", not uploaded")
-                    }
-                    Secondary("Upload CRL", enabled = !model.busy && current != null, icon = Glyph.UPLOAD) { model.uploadCrl() }
-                    Secondary("Save CRL…", enabled = !model.busy, icon = Glyph.SAVE) {
-                        choose("Save CRL (DER)", save = true, name = "crl.der")?.let { f -> model.saveCrl(f) }
-                    }
-                }
-            }
-        }
+        minutes < 1 -> "just now"
+        minutes < 60 -> "$minutes min ago"
+        else -> "${minutes / 60} h ago"
     }
 }
