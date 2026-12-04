@@ -31,7 +31,7 @@ DIAMOND 2000 tokens. This repository holds the protocol specification, the serve
 
 ## Build
 
-### Rust workspace
+### Server binary
 
 Requirements:
 
@@ -40,55 +40,20 @@ Requirements:
 - a C compiler with libclang (Xcode on macOS)
 - the UAPKI submodule: `git submodule update --init`
 
-Build and run the tests:
+Build the server, `target/release/mail-server`:
 
 ```bash
-cargo build
+cargo build --release -p server --bin mail-server
 ```
+
+Run the workspace tests:
 
 ```bash
 cargo test
 ```
 
-The server's integration tests are skipped here; see below.
-
-### Server
-
-Requirements: Docker with Compose. The server image carries the binaries, OpenSSL and the env preparation. CI
-publishes it to the GitHub Container Registry on every push to `master` and on version tags
-(`.github/workflows/server-image.yml`), and `make up` pulls it: `SERVER_TAG` picks a build (`master` by default, a
-version such as `1.2.3`, or `sha-<commit>`). The package is private, so log in once with a token that can read
-packages:
-
-```bash
-docker login ghcr.io -u <GitHub user>
-```
-
-`make up IMAGE=build` builds the same image from this checkout (`crates/server/Dockerfile`) instead; it is x86-64, as
-published, so a Mac builds and runs it under emulation.
-
-How to run:
-
-1. In the CA app, create the CA; on the Server tab, *Export server files…* into `env/`. That gives `ca_root.der`,
-   `tls-cert.pem` and `tls-key.pem`. The server's DNS name is read from the certificate.
-2. Write `mail-server.toml`, start Postgres and the server on `https://127.0.0.1:8443`; `LISTEN` changes the host
-   address. The server refuses to start unless `CA_root` is a valid CA certificate.
-
-   ```bash
-   make up
-   ```
-
-3. In the CA app, *Connect* with the server's host and port; the exported TLS certificate is pinned.
-
-`make logs` follows the server log, `make down` stops the stack and keeps the database, and `make clean` also
-removes the database volume and `env/`.
-
-To move the server to a new CA, start clean: the database still lists the old CA's users, and `env/` holds the old
-`CA_root` and TLS certificate. Run `make clean`, export the new CA's server files into `env/`, then `make up` and
-connect the CA app again.
-
-How to run the integration tests: they need the Rust workspace requirements and `DATABASE_URL` pointing at a
-disposable Postgres database. They empty every table and run one at a time.
+The server's integration tests are skipped there. They need `DATABASE_URL` pointing at a disposable Postgres
+database: they empty every table and run one at a time.
 
 ```bash
 docker run -d --name mail-pg -p 127.0.0.1:5433:5432 -e POSTGRES_PASSWORD=mail -e POSTGRES_DB=mail postgres:16-alpine
@@ -98,63 +63,56 @@ docker run -d --name mail-pg -p 127.0.0.1:5433:5432 -e POSTGRES_PASSWORD=mail -e
 DATABASE_URL=postgres://postgres:mail@127.0.0.1:5433/mail cargo test -p server
 ```
 
-```bash
-docker rm -f mail-pg
-```
-
-### CA app (macOS)
+### Server image
 
 Requirements:
 
-- the Rust workspace requirements
-- a JDK 25 that is not Homebrew's own (packaging refuses that one), for example Amazon Corretto 25. `make` finds it
-  when it is registered with macOS; otherwise set `JAVA_HOME` to it. `apps/gradlew` fetches Gradle, Kotlin and
-  Compose.
+- Docker with Compose
+
+The image (`crates/server/Dockerfile`) carries the server, OpenSSL and the script that writes its configuration.
+
+CI publishes the image to the GitHub Container Registry on every push to `master` and on version tags
+(`.github/workflows/server-image.yml`). The `SERVER_TAG` environment picks a build:`master` (the default), a version
+such as `1.2.3`, or `sha-<commit>`.
 
 ```bash
-brew install --cask corretto@25
+make pull
 ```
 
-How to build:
+Or build the same image from this checkout. It is x86-64, as published, so a Mac builds and runs it under emulation.
+
+```bash
+make build
+```
+
+### Apps (macOS)
+
+Requirements:
+
+- the server binary's requirements above
+- a JDK 25, for example Amazon Corretto 25.
+    ```bash
+    brew install --cask corretto@25
+    ```
+
+Build CA application:
 
 ```bash
 make ca-app
 ```
 
-Cargo builds `protocol` as a dylib and generates the Kotlin bindings into `apps/bindings` (not tracked); Gradle builds
-the app bundle only. Its disk image, `apps/ca/build/UA Messenger CA.dmg`, then opens in Finder: drag the app into
-Applications to install it.
-
-*Create a new CA* makes the CA folder: the key store, `kdf.json`, `ca.json` and the server files. Its keys open with
-the CA's passphrase, asked for at every *Open an existing CA*; a backup opens with the same passphrase. The CA revokes
-users and uploads CRLs. It enrols users by invitation (spec 5.3: the user's app makes the keys, the CA reviews and
-issues): *Invite a user* registers the invitation and shows its one-time code, *Review* approves or rejects the
-requests, and the certificates are issued and listed on their own. *Initialize a token* sets a DIAMOND 2000's PINs
-for a user who keeps the keys on it. *Export .uaid…* on the Server screen writes the server file every user needs.
-
-### User app (macOS)
-
-Requirements: the same as for the CA app; the JDK 25 is needed for its TLS exporter, which binds authentication to
-the connection (5.5).
-
-How to build:
+Build User application:
 
 ```bash
 make user-app
 ```
 
-Its disk image, `apps/user/build/UA Messenger.dmg`, opens the same way to install the app. `make apps` builds both
-apps.
+Cargo builds `protocol` as a dylib and generates the Kotlin bindings into `apps/bindings` (not tracked); Gradle builds
+the app bundle.
 
-*New identity* enrols by invitation (spec 5.3): it takes the CA's server file (`.uaid`, checked by the CA
-fingerprint), the one-time code, where the keys go (a DIAMOND 2000 or a file under a passphrase) and a folder that
-holds no identity yet; the identity, its contacts and received mail are kept there, the mail decrypted. Until the
-certificates come, the app waits for the CA and answers its challenge on its own. *Open identity* takes that folder
-and the passphrase or the token's PIN again, a pending enrolment included.
+### For developers
 
-### Developing the apps
-
-Run `apps/scripts/build-rust.sh` after every change to `crates/protocol`, then in `apps/`:
+While developing, run `apps/scripts/build-rust.sh` after every change to `crates/protocol`, then in `apps/`:
 
 ```bash
 ./gradlew :ca:run
@@ -167,3 +125,73 @@ Run `apps/scripts/build-rust.sh` after every change to `crates/protocol`, then i
 ```bash
 ./gradlew test
 ```
+
+## Run
+
+How to set up a system of your own: one CA, one server, any number of users. Every user meets the CA in person
+once, to get the server file and a one-time code.
+
+### 1. Create the CA and prepare configs
+
+1. Install the CA app (see Build) and create a new CA. Make sure you stored files it generated properly.
+2. Pull the repository to the server machine and create `env/` folder.
+3. Copy `ca_root.der`, `tls-cert.pem` and `tls-key.pem`. The server's DNS name is read from the certificate. Also add
+   the following `main-server.toml`:
+
+```toml
+listen = "0.0.0.0:443"
+server_id = "mail.host.com"
+t_session_secs = 3600
+
+[tls]
+cert_pem = "path/to/env/tls-cert.pem"
+key_pem = "path/to/env/tls-key.pem"
+
+[ca]
+root_der = "path/to/env/ca_root.der"
+
+[store]
+url = "postgres://postgres:mail@db/mail"
+```
+
+### 2. Start the server
+
+With Docker:
+
+```bash
+make up
+```
+
+The `make logs` follows the server log, `make down` stops the stack and keeps the database, and `make clean` also
+removes the database volume and `env/`.
+
+Without Docker (the server binary): copy `crates/server/mail-server.example.toml` to `mail-server.toml`, point it at
+
+### 3. Connect the CA
+
+On the *Server* screen, *Connect* with the server's host and port. Then *Export .uaid* writes the user server file: give
+it to every user (it holds no secrets) and tell them the CA fingerprint shown beside it.
+
+### 4. Enrol a user
+
+1. For a user who keeps the keys on a DIAMOND 2000: *Users*, *Initialize a token* with the token plugged in. It sets
+   the SO PIN and the user PIN, which the person types, and erases the token.
+2. *Invite a user*: the display name, how long the invitation stays valid (1 to 7 days) and the certificates'
+   validity. Give the one-time code to the person only.
+3. In the user app, *New identity*: choose the server file and compare the CA fingerprint; type the code and *Find
+   invitation*, then *This is me*; choose where the keys go (*On a token* with its PIN, or *In an encrypted file*
+   with a passphrase); choose an empty folder and *Create keys and send request*. The app waits for the CA; it can
+   be closed and the identity opened again with *Open identity*.
+4. In the CA app, *Enrolments* shows the request as *Waiting for review*: *Review* runs the checks, then *Approve*
+   or *Reject*. The CA checks every minute, or at *Check now*.
+5. The user app answers the CA's challenge on its own; then the CA issues the certificates, lists them on the server
+   and the user's identity opens. A token must stay plugged in until then.
+
+### 5. Use it
+
+Users add each other with *Add a contact* by UserID (*Copy my UserID* in the sidebar) and send messages to their
+contacts. Messages and attachments stay on the server for 24 hours.
+
+In the CA app, *Revoke* on a user's row signs the next revocation list and uploads it; the user leaves the
+directory. If the upload failed, *Upload again* on the *Server* screen sends it.
+
