@@ -144,11 +144,11 @@ server_id = "mail.host.com"
 t_session_secs = 3600
 
 [tls]
-cert_pem = "path/to/env/tls-cert.pem"
-key_pem = "path/to/env/tls-key.pem"
+cert_pem = "/env/tls-cert.pem"
+key_pem = "/env/tls-key.pem"
 
 [ca]
-root_der = "path/to/env/ca_root.der"
+root_der = "/env/ca_root.der"
 
 [store]
 url = "postgres://postgres:mail@db/mail"
