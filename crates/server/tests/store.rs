@@ -298,6 +298,118 @@ async fn statements_report_what_storage_did() {
     visibility_order(&store).await;
     truncate(&store).await;
     enrolment_turns(&store).await;
+    truncate(&store).await;
+    sessions_and_cooldowns(&store).await;
+}
+
+/// Sessions end by Logout or a CRL and are swept at expiry; failures start a cooldown when
+/// `N_fail` come each within `T_fail` of the one before, count again after it, and count each other
+/// when concurrent.
+async fn sessions_and_cooldowns(store: &Store) {
+    use protocol::auth::{N_FAIL, T_COOLDOWN_SECS, T_FAIL_SECS};
+    let db = store.pool();
+    let (alice, bob) = ([1u8; 32], [2u8; 32]);
+
+    store::insert_session(db, &[1], &alice, NOW + 100)
+        .await
+        .unwrap();
+    store::insert_session(db, &[2], &alice, NOW + 100)
+        .await
+        .unwrap();
+    store::insert_session(db, &[3], &bob, NOW + 100)
+        .await
+        .unwrap();
+    assert!(store::check_session(db, &[1], &alice, NOW).await.unwrap().1);
+    assert!(
+        !store::check_session(db, &[1], &bob, NOW).await.unwrap().1,
+        "another user's"
+    );
+    store::end_session(db, &[1], NOW).await.unwrap();
+    assert!(!store::check_session(db, &[1], &alice, NOW).await.unwrap().1);
+    store::end_sessions_of(db, &[bob], NOW).await.unwrap();
+    assert!(!store::check_session(db, &[3], &bob, NOW).await.unwrap().1);
+    assert!(store::check_session(db, &[2], &alice, NOW).await.unwrap().1);
+    assert!(
+        !store::check_session(db, &[2], &alice, NOW + 100)
+            .await
+            .unwrap()
+            .1,
+        "expired"
+    );
+    store::delete_expired(db, NOW + 99).await.unwrap();
+    let count = |t: &'static str| async move {
+        sqlx::query_scalar::<_, i64>(&format!("SELECT count(*) FROM {t}"))
+            .fetch_one(db)
+            .await
+            .unwrap()
+    };
+    assert_eq!(
+        count("sessions").await,
+        3,
+        "kept until expiry, ended or not"
+    );
+    store::delete_expired(db, NOW + 100).await.unwrap();
+    assert_eq!(count("sessions").await, 0);
+
+    // failures are kept on the user's row
+    let carol = [3u8; 32];
+    for id in [alice, carol] {
+        sqlx::query(
+            "INSERT INTO users (user_id, cert_sig, cert_enc, display_name, serial_sig, serial_enc, \
+             ski_enc) VALUES ($1, '', '', '', '', '', '')",
+        )
+        .bind(id.as_slice())
+        .execute(db)
+        .await
+        .unwrap();
+    }
+    assert_eq!(
+        store::check_session(db, &[9], &alice, NOW).await.unwrap(),
+        (true, false),
+        "listed, with no such session"
+    );
+
+    // N_fail - 1 failures, each T_fail - 1 after the one before; one a full T_fail later starts
+    // the count again
+    let gap = T_FAIL_SECS - 1;
+    let mut t = NOW;
+    for _ in 1..N_FAIL {
+        t += gap;
+        store::record_failure(db, &alice, t).await.unwrap();
+    }
+    t += T_FAIL_SECS;
+    store::record_failure(db, &alice, t).await.unwrap();
+    assert!(!store::in_cooldown(db, &alice, t).await.unwrap());
+    // N_fail - 1 more in a row make N_fail: in cooldown for T_cooldown
+    for _ in 1..N_FAIL {
+        t += gap;
+        store::record_failure(db, &alice, t).await.unwrap();
+    }
+    assert!(store::in_cooldown(db, &alice, t).await.unwrap());
+    assert!(!store::in_cooldown(db, &alice, t + T_COOLDOWN_SECS)
+        .await
+        .unwrap());
+    // after the cooldown the count starts again, and a success resets it
+    let after = t + T_COOLDOWN_SECS;
+    for _ in 1..N_FAIL {
+        store::record_failure(db, &alice, after).await.unwrap();
+    }
+    assert!(!store::in_cooldown(db, &alice, after).await.unwrap());
+    store::clear_failures(db, &alice).await.unwrap();
+    store::record_failure(db, &alice, after).await.unwrap();
+    assert!(!store::in_cooldown(db, &alice, after).await.unwrap());
+
+    // concurrent failures of one user count each other
+    let failures: Vec<_> = (0..N_FAIL)
+        .map(|_| {
+            let db = db.clone();
+            tokio::spawn(async move { store::record_failure(&db, &carol, NOW).await })
+        })
+        .collect();
+    for f in failures {
+        f.await.unwrap().unwrap();
+    }
+    assert!(store::in_cooldown(db, &carol, NOW).await.unwrap());
 }
 
 /// The enrolment messages go in column order, once each, before `expires_at`; two concurrent

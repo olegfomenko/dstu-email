@@ -208,6 +208,28 @@ impl App {
         protocol::api::header_value(&a.session_token).unwrap()
     }
 
+    /// A challenge for `u` answered with the binding `cb`; with any other than [`CB`] the
+    /// signature does not verify.
+    async fn answer(&self, u: &mut User, cb: &[u8; 32]) -> Reply {
+        let ch: GetChallengeResponse = self.challenge(u).await.ok();
+        let challenge = ch.challenge().unwrap();
+        let sig = challenge
+            .respond(&mut u.backend, &u.keys.sig_key, &u.keys.user_id, cb)
+            .unwrap();
+        let req = AuthenticateRequest::new(&challenge.nonce, &sig).unwrap();
+        self.post("/v1/auth/response", &req, None).await
+    }
+
+    async fn challenge(&self, u: &User) -> Reply {
+        let req = GetChallengeRequest::new(&u.keys.user_id).unwrap();
+        self.post("/v1/auth/challenge", &req, None).await
+    }
+
+    async fn logout(&self, bearer: &str) -> Reply {
+        self.post("/v1/auth/logout", &der::asn1::Null, Some(bearer))
+            .await
+    }
+
     fn compose(&self, sender: &mut User, to: &[&User], files: &[Attachment<'_>]) -> send::Outgoing {
         let lookups: Vec<Lookup<'_>> = to
             .iter()
@@ -608,6 +630,112 @@ async fn auth_success_returns_a_working_token_and_the_server_time() {
     );
     let token = protocol::api::header_value(&a.session_token).unwrap();
     app.list(0, &token).await.ok::<ListMessagesResponse>();
+}
+
+// ---- Logout and the cooldown (5.5.1, 5.5.2) ----
+
+#[tokio::test]
+async fn logout_and_crls_end_sessions_and_a_session_never_opened_is_401() {
+    let Some(mut app) = app().await else {
+        return;
+    };
+    let mut alice = app.register("Alice").await;
+    let first = app.login(&mut alice).await;
+    let second = app.login(&mut alice).await;
+    // a CRL ends the sessions of the users it removes; the answer still says why
+    let (bob, token_b) = app.signed_in("Bob").await;
+    revoke(&mut app, &[&bob], 1).await;
+    app.list(0, &token_b)
+        .await
+        .expect(403, ApiErrorReason::SenderRevoked);
+    let r: LogoutResponse = app.logout(&first).await.ok();
+    assert_eq!(time::from_generalized(&r.ended_at), NOW);
+    app.list(0, &first)
+        .await
+        .expect(401, ApiErrorReason::SessionInvalid);
+    app.logout(&first)
+        .await
+        .expect(401, ApiErrorReason::SessionInvalid);
+    app.list(0, &second).await.ok::<ListMessagesResponse>();
+    // a genuine mac over a token the server never opened a session for
+    let never = protocol::auth::SessionToken::issue(
+        &app.k_session,
+        protocol::auth::SessionTokenBody::new(
+            &alice.keys.user_id,
+            time::generalized(NOW).unwrap(),
+            time::generalized(NOW + 100).unwrap(),
+            &[1u8; 16],
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    app.list(0, &protocol::api::header_value(&never).unwrap())
+        .await
+        .expect(401, ApiErrorReason::SessionInvalid);
+}
+
+#[tokio::test]
+async fn n_fail_failed_authentications_in_a_row_put_the_user_id_in_cooldown() {
+    use protocol::auth::{N_FAIL, T_COOLDOWN_SECS, T_FAIL_SECS};
+    let Some(mut app) = app().await else {
+        return;
+    };
+    const WRONG: [u8; 32] = [8u8; 32];
+    let mut alice = app.register("Alice").await;
+    let open = app.login(&mut alice).await;
+    // a success resets the count
+    for _ in 1..N_FAIL {
+        app.answer(&mut alice, &WRONG)
+            .await
+            .expect(401, ApiErrorReason::AuthenticationFailed);
+    }
+    app.login(&mut alice).await;
+    for _ in 1..N_FAIL {
+        app.answer(&mut alice, &WRONG)
+            .await
+            .expect(401, ApiErrorReason::AuthenticationFailed);
+    }
+    // a challenge taken before the cooldown is refused during it
+    let ch: GetChallengeResponse = app.challenge(&alice).await.ok();
+    let challenge = ch.challenge().unwrap();
+    let sig = challenge
+        .respond(
+            &mut alice.backend,
+            &alice.keys.sig_key,
+            &alice.keys.user_id,
+            &CB,
+        )
+        .unwrap();
+    app.answer(&mut alice, &WRONG)
+        .await
+        .expect(401, ApiErrorReason::AuthenticationFailed);
+    app.challenge(&alice)
+        .await
+        .expect(403, ApiErrorReason::AuthCooldown);
+    let req = AuthenticateRequest::new(&challenge.nonce, &sig).unwrap();
+    app.post("/v1/auth/response", &req, None)
+        .await
+        .expect(403, ApiErrorReason::AuthCooldown);
+    // the session opened before the cooldown stays
+    app.list(0, &open).await.ok::<ListMessagesResponse>();
+    // the cooldown ends by itself
+    app.set_now(NOW + T_COOLDOWN_SECS - 1);
+    app.challenge(&alice)
+        .await
+        .expect(403, ApiErrorReason::AuthCooldown);
+    app.set_now(NOW + T_COOLDOWN_SECS);
+    app.login(&mut alice).await;
+    // a failure T_fail after the one before starts the count again
+    for _ in 1..N_FAIL {
+        app.answer(&mut alice, &WRONG)
+            .await
+            .expect(401, ApiErrorReason::AuthenticationFailed);
+    }
+    app.set_now(NOW + T_COOLDOWN_SECS + T_FAIL_SECS);
+    app.answer(&mut alice, &WRONG)
+        .await
+        .expect(401, ApiErrorReason::AuthenticationFailed);
+    app.challenge(&alice).await.ok::<GetChallengeResponse>();
 }
 
 // ---- Lookup certificates ----

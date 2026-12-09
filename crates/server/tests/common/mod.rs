@@ -79,8 +79,8 @@ pub fn enroll(ca: &mut Ca, name: &str) -> User {
 /// Empties every table of the disposable test database.
 pub async fn truncate(store: &Store) {
     sqlx::query(
-        "TRUNCATE users, revoked_serials, crls, nonces, messages, message_recipients, \
-         message_blobs, enrolments",
+        "TRUNCATE users, revoked_serials, crls, nonces, sessions, messages, \
+         message_recipients, message_blobs, enrolments",
     )
     .execute(store.pool())
     .await

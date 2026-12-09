@@ -71,6 +71,7 @@ pub enum BodyKind {
 pub enum Endpoint {
     GetChallenge,
     SubmitAuthResponse,
+    Logout,
     LookupCertificates,
     SubmitMessage,
     UploadBlob,
@@ -88,9 +89,10 @@ pub enum Endpoint {
 }
 
 impl Endpoint {
-    pub const ALL: [Endpoint; 16] = [
+    pub const ALL: [Endpoint; 17] = [
         Endpoint::GetChallenge,
         Endpoint::SubmitAuthResponse,
+        Endpoint::Logout,
         Endpoint::LookupCertificates,
         Endpoint::SubmitMessage,
         Endpoint::UploadBlob,
@@ -119,6 +121,7 @@ impl Endpoint {
         match self {
             Endpoint::GetChallenge => "/v1/auth/challenge",
             Endpoint::SubmitAuthResponse => "/v1/auth/response",
+            Endpoint::Logout => "/v1/auth/logout",
             Endpoint::LookupCertificates => "/v1/certificates/lookup",
             Endpoint::SubmitMessage => "/v1/messages",
             Endpoint::UploadBlob => "/v1/blobs/{blobId}",

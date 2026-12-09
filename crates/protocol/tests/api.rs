@@ -90,16 +90,17 @@ fn error_reasons_encode_as_enumerated_and_map_to_one_status() {
         ApiErrorReason::StaleCrl,
         ApiErrorReason::UnknownStatus,
         ApiErrorReason::QuotaExceeded,
+        ApiErrorReason::AuthCooldown,
     ]
     .iter()
     .map(|r| r.status())
     .collect();
     assert_eq!(
         statuses,
-        [400, 400, 401, 401, 401, 403, 403, 404, 404, 404, 409, 409, 409, 503, 403]
+        [400, 400, 401, 401, 401, 403, 403, 404, 404, 404, 409, 409, 409, 503, 403, 403]
     );
     // an unknown value is refused
-    assert!(ApiError::from_der(&hex::decode("30070a011030003000").unwrap()).is_err());
+    assert!(ApiError::from_der(&hex::decode("30070a011130003000").unwrap()).is_err());
 }
 
 #[test]
@@ -137,7 +138,8 @@ fn bearer_header_carries_the_session_token() {
 
 #[test]
 fn operations_table_matches_the_document() {
-    assert_eq!(Endpoint::ALL.len(), 16);
+    assert_eq!(Endpoint::ALL.len(), 17);
+    assert_eq!(Endpoint::Logout.caller(), Caller::Session);
     assert_eq!(Endpoint::UploadBlob.method(), "PUT");
     assert!(Endpoint::ALL
         .iter()

@@ -6,16 +6,18 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import java.io.File
 import java.time.Instant
+import kotlin.concurrent.thread
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import ua.messenger.protocol.EnrolmentState
 
-/** Outlives the windows, for closing an identity after its window. */
-private val CLOSING = CoroutineScope(Dispatchers.IO)
+/** Name of the threads that close identities and end sessions; the desktop app waits for them. */
+const val CLOSING_THREAD = "closing"
 
 /** What a failure says to the user. */
 private val Throwable.text get() = message ?: toString()
@@ -237,17 +239,19 @@ class UserModel(private val scope: CoroutineScope) {
 
     /**
      * The window is gone, and with it [scope]: the identity closes, releasing its key store, once
-     * the call in flight, if any, has finished.
+     * the call in flight, if any, has finished; read after it, as it may have opened one.
      */
     fun dispose() {
-        CLOSING.launch {
-            calls.withLock {
-                service?.close()
-                service = null
-                enrolment?.close()
-                enrolment = null
-            }
-        }
+        closing { service?.close() }
+        closing { enrolment?.close() }
+    }
+
+    /**
+     * Runs `close` after the call in flight, if any, on a thread of its own, which the window's
+     * [scope] cannot cancel and the desktop app waits for. A failure to close is not the user's.
+     */
+    private fun closing(close: () -> Unit) {
+        thread(name = CLOSING_THREAD) { runBlocking { calls.withLock { runCatching(close) } } }
     }
 
     /** Closes the identity once no action runs; a mail check in flight finishes first. */
@@ -259,7 +263,7 @@ class UserModel(private val scope: CoroutineScope) {
             enrolCheckedAt = null
             enrolSaved = null
             message = null
-            scope.launch { calls.withLock { withContext(Dispatchers.IO) { e.close() } } }
+            closing { e.close() }
         }
         val s = service ?: return
         service = null
@@ -269,7 +273,7 @@ class UserModel(private val scope: CoroutineScope) {
         message = null
         lastSyncError = null
         checkedAt = null
-        scope.launch { calls.withLock { withContext(Dispatchers.IO) { s.close() } } }
+        closing { s.close() }
     }
 
     /** Lists and opens new messages in the background; quiet unless something changed. */

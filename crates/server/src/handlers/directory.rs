@@ -21,7 +21,7 @@ use crate::store::{self, serial, UserRecord};
 /// `POST /v1/certificates/lookup`. Failure: `400 rejected` on a repeated `userId`.
 pub async fn lookup(
     State(state): State<SharedState>,
-    Session(_caller): Session,
+    Session(_, _): Session,
     req: Der<LookupCertificatesRequest>,
 ) -> Result<Response> {
     let ids = req.value.check()?;
@@ -117,6 +117,7 @@ pub async fn upload_crl(
         return Err(Fail::stale_crl());
     }
     let removed = store::revoke_users(&mut *tx, &serials, info.number).await?;
+    store::end_sessions_of(&mut *tx, &removed, now).await?;
     store::insert_revoked_serials(&mut *tx, &serials, info.number).await?;
     tx.commit().await?;
     der_ok(&UploadCrlResponse::new(info.number, &removed).map_err(Fail::fault)?)

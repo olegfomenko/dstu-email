@@ -119,6 +119,24 @@ impl AuthenticateResponse {
     }
 }
 
+// ---- Logout ----
+
+/// `LogoutRequest ::= NULL`: the session is the one of the token.
+pub type LogoutRequest = der::asn1::Null;
+
+#[derive(Clone, Debug, Eq, PartialEq, Sequence)]
+pub struct LogoutResponse {
+    pub ended_at: GeneralizedTime,
+}
+
+impl LogoutResponse {
+    pub fn new(ended_at: UnixSeconds) -> Result<Self> {
+        Ok(LogoutResponse {
+            ended_at: time(ended_at)?,
+        })
+    }
+}
+
 // ---- Lookup certificates ----
 
 #[derive(Clone, Debug, Eq, PartialEq, Sequence)]

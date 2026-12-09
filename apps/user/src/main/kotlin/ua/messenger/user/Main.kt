@@ -10,6 +10,9 @@ import androidx.compose.ui.window.MenuBar
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
+import java.awt.Desktop
+import java.awt.desktop.QuitStrategy
+import kotlin.system.exitProcess
 
 fun main() {
     // A packaged app carries libprotocol.dylib in its resources directory; development runs point
@@ -19,7 +22,11 @@ fun main() {
     }
     // the windows' menus go to the macOS menu bar
     System.setProperty("apple.laf.useScreenMenuBar", "true")
-    application {
+    // Cmd+Q closes the windows, as their close buttons do, rather than exiting at once
+    Desktop.getDesktop().takeIf { it.isSupported(Desktop.Action.APP_QUIT_STRATEGY) }
+        ?.setQuitStrategy(QuitStrategy.CLOSE_ALL_WINDOWS)
+    // not exitProcess at once: the identities of the closed windows close on threads of their own
+    application(exitProcessOnExit = false) {
         // each window holds its own identity; the app ends with the last one
         val windows = remember { mutableStateListOf(0) }
         for (id in windows) {
@@ -42,4 +49,14 @@ fun main() {
             }
         }
     }
+    // a closing thread may start another (UserService.close): look again after each; for one
+    // request timeout at most, so that a transfer in flight does not hold the quit up
+    val deadline = System.currentTimeMillis() + Http.TIMEOUT.toMillis()
+    while (true) {
+        val left = deadline - System.currentTimeMillis()
+        val closing = Thread.getAllStackTraces().keys.firstOrNull { it.name == CLOSING_THREAD }
+        if (closing == null || left <= 0) break
+        closing.join(left)
+    }
+    exitProcess(0)
 }

@@ -23,7 +23,7 @@ use crate::store::{self, MessageRow, NewMessage, T_DUP};
 /// same body by the same submitter within `T_dup` is answered like the first submission.
 pub async fn submit(
     State(state): State<SharedState>,
-    Session(caller): Session,
+    Session(caller, _): Session,
     req: Der<OuterEnvelope, { protocol::api::MAX_SUBMIT_MESSAGE_BODY }>,
 ) -> Result<Response> {
     let (checked, enveloped) = check_submit_message(&req.value)?;
@@ -132,7 +132,7 @@ fn check_recipients(
 /// `409 duplicate`. A second upload of the same bytes is answered like the first.
 pub async fn upload_blob(
     State(state): State<SharedState>,
-    Session(caller): Session,
+    Session(caller, _): Session,
     req: Request,
 ) -> Result<Response> {
     let blob_id = Endpoint::parse_upload_blob_path(req.uri().path()).ok_or_else(Fail::rejected)?;
@@ -164,7 +164,7 @@ pub async fn upload_blob(
 /// `POST /v1/messages/list`. No failures beyond the transport rules.
 pub async fn list(
     State(state): State<SharedState>,
-    Session(caller): Session,
+    Session(caller, _): Session,
     req: Der<ListMessagesRequest>,
 ) -> Result<Response> {
     let (items, more) = store::get_mailbox(
@@ -192,7 +192,7 @@ pub async fn list(
 /// visible, has expired, or does not list the caller; all alike.
 pub async fn fetch_message(
     State(state): State<SharedState>,
-    Session(caller): Session,
+    Session(caller, _): Session,
     req: Der<FetchMessageRequest>,
 ) -> Result<Response> {
     let id = req.value.message_id()?;
@@ -206,7 +206,7 @@ pub async fn fetch_message(
 /// visible, unexpired message that lists the caller.
 pub async fn fetch_blob(
     State(state): State<SharedState>,
-    Session(caller): Session,
+    Session(caller, _): Session,
     req: Der<FetchBlobRequest>,
 ) -> Result<Response> {
     let blob_id = req.value.blob_id()?;

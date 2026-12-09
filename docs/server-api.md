@@ -176,7 +176,7 @@ ApiError ::= SEQUENCE {
 ApiErrorReason ::= ENUMERATED {
   rejected             (1),   -- 400  malformed request: transport rules, DER, version, field rules
   invalid              (2),   -- 400  certificate, CRL or CA-signed structure fails profile, signature or time
-  sessionInvalid       (3),   -- 401  session token missing, malformed, wrong mac or context, or expired
+  sessionInvalid       (3),   -- 401  session token missing, malformed, wrong mac or context, expired or ended
   challengeInvalid     (4),   -- 401  nonce not issued, already used, or older than 60 s
   authenticationFailed (5),   -- 401  Cert_sig fails validation or AuthTBS signature invalid
   senderRevoked        (6),   -- 403  caller's Cert_sig is not in the directory
@@ -189,7 +189,7 @@ ApiErrorReason ::= ENUMERATED {
   staleCrl             (13),  -- 409  cRLNumber not greater than the last applied
   unknownStatus        (14),  -- 503  server cannot answer now; retry later
   quotaExceeded        (15),  -- 403  the caller's stored messages and blobs would exceed the quota (rule 10)
-  accountLocked        (16) } -- 403  the UserID is locked after repeated failed authentications (spec 5.5.2)
+  authCooldown         (16) } -- 403  the UserID is in cooldown after repeated failed authentications (spec 5.5.2)
 
 END
 ```
@@ -217,7 +217,7 @@ GetChallengeResponse ::= SEQUENCE {
   issuedAt      GeneralizedTime }          -- AuthTBS.issuedAt
 ```
 
-**Failures:** `403 accountLocked` when `userId` is locked after failed authentications (spec 5.5.2);
+**Failures:** `403 authCooldown` when `userId` is in cooldown after failed authentications (spec 5.5.2);
 `403 senderRevoked` when `Cert_sig` of `userId` is not in the directory.
 
 ### Submit auth response `POST /v1/auth/response`
@@ -237,17 +237,17 @@ AuthenticateResponse ::= SEQUENCE {
 ```
 
 **Failures:** `401 challengeInvalid` when the nonce was not issued by this server, was already used, or
-`now − issuedAt > 60 s`; `403 accountLocked` when the stored `userId` is locked (spec 5.5.2); `403 senderRevoked` when
-`Cert_sig` of the stored `userId` is no longer in the directory; `401 authenticationFailed` when `Cert_sig` fails the
-certificate profile or path validation to `CA_root`, or when the signature does not verify over `AuthTBS` rebuilt from
-`"MAIL-AUTH-v1"`, the server's `serverId`, the stored `nonce`, `issuedAt`, `userId` and the exporter value of this
-connection. Every `authenticationFailed` counts toward the lock of the stored `userId`. A success authentication resets
-the count (spec 5.5.2).
+`now − issuedAt > 60 s`; `403 authCooldown` when the stored `userId` is in cooldown (spec 5.5.2); `403 senderRevoked`
+when `Cert_sig` of the stored `userId` is no longer in the directory; `401 authenticationFailed` when `Cert_sig` fails
+the certificate profile or path validation to `CA_root`, or when the signature does not verify over `AuthTBS` rebuilt
+from `"MAIL-AUTH-v1"`, the server's `serverId`, the stored `nonce`, `issuedAt`, `userId` and the exporter value of this
+connection. Every `authenticationFailed` counts toward the cooldown of the stored `userId`. A successful authentication
+resets the count (spec 5.5.2).
 
 ### Logout `POST /v1/auth/logout`
 
 Ends the session of the token it carries (spec 5.5.1). Called by the user with a session token when they close the
-identity or the app. If the client never end a session, the server ends session itself at `expiresAt`.
+identity or the app. If the client never ends a session, the server ends it itself at `expiresAt`.
 
 ```asn1
 LogoutRequest ::= NULL                     -- the session is the one of the token

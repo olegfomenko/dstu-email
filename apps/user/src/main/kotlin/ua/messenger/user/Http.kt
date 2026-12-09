@@ -162,12 +162,12 @@ class Http(private val server: Server) : AutoCloseable {
 
     override fun close() = client.close()
 
-    private companion object {
-        val TIMEOUT: Duration = Duration.ofSeconds(30)
-        const val EXPORTER_LABEL = "EXPORTER-Channel-Binding"
-        val BLOB_TIMEOUT: Duration = Duration.ofMinutes(10)
-        const val MAX_DER = 64 shl 10
-        const val MAX_LINE = 8 shl 10
-        const val MAX_HEADERS = 100
+    companion object {
+        internal val TIMEOUT: Duration = Duration.ofSeconds(30)
+        private const val EXPORTER_LABEL = "EXPORTER-Channel-Binding"
+        private val BLOB_TIMEOUT: Duration = Duration.ofMinutes(10)
+        private const val MAX_DER = 64 shl 10
+        private const val MAX_LINE = 8 shl 10
+        private const val MAX_HEADERS = 100
     }
 }

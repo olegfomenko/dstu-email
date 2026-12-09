@@ -53,9 +53,11 @@ where
     }
 }
 
-/// The authenticated user of a request with a session token (rule 5): `mac`, `context` and
-/// `expiresAt` through `SessionToken::verify`, then `Cert_sig` still listed in the directory.
-pub struct Session(pub UserId);
+/// The authenticated user of a request with a session token (rule 5), with the token's nonce that
+/// identifies the session: `mac`, `context` and `expiresAt` through `SessionToken::verify`, then
+/// `Cert_sig` still listed in the directory (`403 senderRevoked`, which also tells a user removed
+/// by a CRL why), then the session not ended by *Logout* or a CRL (`401 sessionInvalid`).
+pub struct Session(pub UserId, pub Vec<u8>);
 
 impl FromRequestParts<SharedState> for Session {
     type Rejection = Fail;
@@ -71,10 +73,16 @@ impl FromRequestParts<SharedState> for Session {
         let user = token
             .verify(&state.k_session, now)
             .map_err(|_| Fail::session_invalid())?;
-        if !crate::store::is_listed(state.store.pool(), &user, now).await? {
+        let nonce = token.body.nonce.as_bytes().to_vec();
+        let (listed, open) =
+            crate::store::check_session(state.store.pool(), &nonce, &user, now).await?;
+        if !listed {
             return Err(Fail::sender_revoked());
         }
-        Ok(Session(user))
+        if !open {
+            return Err(Fail::session_invalid());
+        }
+        Ok(Session(user, nonce))
     }
 }
 

@@ -76,7 +76,7 @@
     - [6.1 The server cannot verify who submitted a message](#61-the-server-cannot-verify-who-submitted-a-message)
     - [6.2 Decrypted content is parsed before its signature is verified](#62-decrypted-content-is-parsed-before-its-signature-is-verified)
     - [6.3 Certificate lifetimes are not reconciled with message and app lifetimes](#63-certificate-lifetimes-are-not-reconciled-with-message-and-app-lifetimes)
-    - [6.4 Anyone who knows a UserID can lock it out](#64-anyone-who-knows-a-userid-can-lock-it-out)
+    - [6.4 Anyone who knows a UserID can keep it in cooldown](#64-anyone-who-knows-a-userid-can-keep-it-in-cooldown)
 
 # 1. Requirements
 
@@ -274,8 +274,8 @@ organization, so it does not bind this system. Following these standards is our 
 - Keeping the directory exact, including removing revoked and expired certificates;
 - Authenticating every user before accepting a submission, issuing fresh nonces and session tokens, and refusing
   requests without a valid token ([5.5](#55-authentication));
-- Ending sessions at logout, expiry and revocation, and locking a `UserID` after repeated failed authentications
-  ([5.5.1](#551-session-end), [5.5.2](#552-failed-authentications));
+- Ending sessions at logout, expiry and revocation, and putting a `UserID` in cooldown after repeated failed
+  authentications ([5.5.1](#551-session-end), [5.5.2](#552-failed-authentications));
 - Rejecting a second submission of a `messageId` within `T_dup` ([5.7](#57-sending-protocol));
 - Rejecting a submission whose recipient key entries do not match `recipients` ([5.7](#57-sending-protocol));
 - Accepting one enrolment per registered, unexpired invitation and relaying its CMC requests and responses between the
@@ -1680,12 +1680,13 @@ A session ends at the first of:
 
 ### 5.5.2 Failed authentications
 
-After `N_fail` failed authentications of one `UserID` within `T_fail`, with no success between them,
-the server locks that `UserID` for `T_lock` ([5.12.1](#5121-sizes-and-times)):
+After `N_fail` failed authentications of one `UserID`, each within `T_fail` of the one before, with no success between
+them, the server puts that `UserID` in cooldown for `T_cooldown` ([5.12.1](#5121-sizes-and-times)):
 
-- While locked, the server refuses to issue a challenge for the `UserID` and refuses its signed responses;
-- The lock ends by itself after `T_lock`. A successful authentication resets the count;
-- Sessions opened before the lock are not ended, since the failures may come from someone else.
+- During the cooldown, the server refuses to issue a challenge for the `UserID` and refuses its signed responses;
+- The cooldown ends by itself after `T_cooldown`, and the count starts again. A successful authentication resets the
+  count;
+- Sessions opened before the cooldown are not ended, since the failures may come from someone else.
 
 ## 5.6 Message structure
 
@@ -2345,8 +2346,8 @@ REJECTED ([5.8.1](#581-verification-order)), the recipient is not sent to, or th
 | Challenge validity                      | 60 s                    |
 | `T_session` (session token lifetime)    | TBD                     |
 | `N_fail` (failed authentications)       | 5                       |
-| `T_fail` (window of the failures)       | 15 min                  |
-| `T_lock` (lock of a `UserID`)           | 15 min                  |
+| `T_fail` (gap between counted failures) | 15 min                  |
+| `T_cooldown` (cooldown of a `UserID`)   | 15 min                  |
 | `K_session` (token MAC key)             | 32 B, server DRBG       |
 | `SessionTokenBody.nonce`                | 16 B random             |
 | `SessionToken.mac`                      | 32 B (Kupyna-256-KMAC)  |
@@ -2562,9 +2563,9 @@ one to every client. Renewal of user
 certificates, rotation of `CA_root` and of the TLS certificate, and the maximum lifetime of a key pair are not defined
 in this document and are left to the implementation.
 
-## 6.4 Anyone who knows a UserID can lock it out
+## 6.4 Anyone who knows a UserID can keep it in cooldown
 
 A challenge is issued for any `UserID` without a session ([5.5](#55-authentication)), so anyone who knows a `UserID` can
-send `N_fail` bad responses and lock it for `T_lock` ([5.5.2](#552-failed-authentications)), and repeat that to keep
-the user out. The limit per client IP address of the server API slows this down but does not stop it from many
-addresses.
+send `N_fail` bad responses and put it in cooldown for `T_cooldown` ([5.5.2](#552-failed-authentications)), and repeat
+that to keep the user out. The limit per client IP address of the server API slows this down but does not stop it from
+many addresses.
