@@ -46,6 +46,9 @@ const val TTL_SECONDS = 24 * 3600L
 /** Mailbox pages one sync reads at most (100 entries each). */
 private const val MAX_PAGES = 100
 
+/** The server ended the session (`401 sessionInvalid`): the identity locks (5.5.3). */
+class SessionEnded : IllegalStateException("the server ended the session")
+
 /** `LogoutRequest ::= NULL`, as DER. */
 private val LOGOUT_REQUEST = byteArrayOf(0x05, 0x00)
 
@@ -126,14 +129,17 @@ class UserService internal constructor(val dir: File, private val store: KeyStor
         return session.authorization.also { authorization = it }
     }
 
-    /** Runs `call` with a session; on 401 authenticates again and retries once (rule 7). */
+    /**
+     * Runs `call` with the session, opened at the first call after the identity opened with its
+     * PIN. A session the server ended (401) is not renewed here: the identity locks, and only the
+     * PIN opens a new one (5.5.3, rule 7).
+     */
     private fun <T> session(call: (String) -> T): T {
         val current = authorization ?: authenticate()
         return try {
             call(current)
         } catch (e: ServerException) {
-            if (e.status != 401) throw explain(e)
-            call(authenticate())
+            throw if (e.status == 401) SessionEnded() else explain(e)
         }
     }
 

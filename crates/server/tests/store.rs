@@ -310,13 +310,13 @@ async fn sessions_and_cooldowns(store: &Store) {
     let db = store.pool();
     let (alice, bob) = ([1u8; 32], [2u8; 32]);
 
-    store::insert_session(db, &[1], &alice, NOW + 100)
+    store::insert_session(db, &[1], &alice, NOW, NOW + 100)
         .await
         .unwrap();
-    store::insert_session(db, &[2], &alice, NOW + 100)
+    store::insert_session(db, &[2], &alice, NOW, NOW + 100)
         .await
         .unwrap();
-    store::insert_session(db, &[3], &bob, NOW + 100)
+    store::insert_session(db, &[3], &bob, NOW, NOW + 100)
         .await
         .unwrap();
     assert!(store::check_session(db, &[1], &alice, NOW).await.unwrap().1);

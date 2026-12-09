@@ -1,10 +1,12 @@
 -- Sessions (5.5.1): one row per session token issued, by the token's nonce, kept until expires_at.
--- ended_at is set when the session ends before that: by Logout, or by a CRL that removes the user.
+-- last_used_at is the time of the last request with the token. ended_at is set when the session
+-- ends before expires_at: by Logout, by T_idle without use, or by a CRL that removes the user.
 CREATE TABLE sessions (
-    nonce      BYTEA  PRIMARY KEY,
-    user_id    BYTEA  NOT NULL,
-    expires_at BIGINT NOT NULL,
-    ended_at   BIGINT
+    nonce        BYTEA  PRIMARY KEY,
+    user_id      BYTEA  NOT NULL,
+    expires_at   BIGINT NOT NULL,
+    last_used_at BIGINT NOT NULL,
+    ended_at     BIGINT
 );
 CREATE INDEX sessions_user_id ON sessions (user_id);
 CREATE INDEX sessions_expires_at ON sessions (expires_at);

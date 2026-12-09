@@ -56,7 +56,8 @@ erDiagram
         bytea nonce PK "SessionTokenBody.nonce, 16 bytes"
         bytea user_id
         bigint expires_at "SessionTokenBody.expiresAt"
-        bigint ended_at "NULL while open; set by Logout or a CRL"
+        bigint last_used_at "time of the last request with the token"
+        bigint ended_at "NULL while open; set by Logout, T_idle unused or a CRL"
     }
     messages {
         bytea message_id PK
@@ -127,7 +128,8 @@ store enforces in SQL without a constraint, because the two sides have different
 - `sessions`: one row per session issued (5.5.1), under the nonce of its token, kept until the token's `expiresAt`.
   *Logout* sets `ended_at`, and so does a CRL for every session of the users it removes, in the same transaction. A
   token whose row is missing, ended or expired is refused (`401 sessionInvalid`); a user the directory no longer lists
-  is refused before that (`403 senderRevoked`).
+  is refused before that (`403 senderRevoked`). One statement checks every request with a token: it sets
+  `last_used_at` to now, or sets `ended_at` when the session went unused for longer than `T_idle`.
 - `users.fail_count`, `last_failed_at` and `cooldown_until`: the failed authentications of a user (5.5.2). Each
   `401 authenticationFailed` adds one to `fail_count` when `last_failed_at` is within `T_fail`, and starts it at 1
   otherwise; the failure that makes `N_fail` sets `cooldown_until` to now + `T_cooldown`. While it is in the future,

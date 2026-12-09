@@ -120,6 +120,7 @@ fun MeTab(model: UserModel) {
             FactRow("Server") { Text(s.profile.server.host, style = MONO.copy(color = C.ink2)) }
             FactRow("CA") { Text(ca, color = C.ink2, style = MaterialTheme.typography.bodyMedium) }
         }
+        Secondary("Lock") { model.lock() }
         Destructive("Close identity", enabled = !model.busy) { model.close() }
         Box(Modifier.height(8.dp))
     }

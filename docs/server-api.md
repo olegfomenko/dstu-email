@@ -24,9 +24,10 @@ that protocol.
    The token comes from *Submit auth response*, works over any TLS connection to the pinned server, and the client keeps
    it in memory only. On every operation with a session, before reading the body, the server verifies the token: `mac`
    under `K_session` (constant-time comparison), `context` = `"MAIL-SESSION-v1"`, `expiresAt` > now, the session not
-   ended by *Logout* or revocation (spec 5.5.1), and `userId` still listed in the directory. A user is listed while no
-   CRL has removed them and both certificates are within their validity (spec 4.6); lookups, recipients and sessions see
-   listed users only.
+   ended by *Logout*, inactivity longer than `T_idle` or revocation (spec 5.5.1), and `userId` still listed in the
+   directory. A user is listed while no CRL has removed them and both certificates are within their validity (spec 4.6);
+   lookups, recipients and sessions see listed users only. The server
+   ends a session unused for longer than `T_idle` and answers `401 sessionInvalid`.
 
 6. **Operations without a session.** The CA operations (*CA register invitation*, *CA answer certification
    requests*, *CA answer decrypted challenge*, *CA upload certificates* and *CA upload CRL*) carry content signed by
@@ -38,8 +39,9 @@ that protocol.
 
 7. **Errors.** Status codes are 200, 400, 401, 403, 404, 409 and 503 only. Success is always 200. Every other status
    carries a DER `ApiError` body (`application/x-der`). Each `ApiErrorReason` maps to one status, given in the module.
-   On 401 the client authenticates again, on 403 it stops and shows the reason, and on 503 it retries later with
-   backoff. Every server fault, overload or unreachable store is `503 unknownStatus` and reveals nothing more.
+   On 401 the client authenticates again with a new challenge, after `sessionInvalid` only once the user enters the PIN
+   (spec 5.5.3); on 403 it stops and shows the reason, and on 503 it retries later with backoff. Every server fault,
+   overload or unreachable store is `503 unknownStatus` and reveals nothing more.
 
 8. **Time.** Every time value is `GeneralizedTime` in UTC, `YYYYMMDDHHMMSSZ`. The `serverTime` of
    *Submit auth response* gives the client its clock offset. The client refuses an offset of more than 1 h (spec
@@ -247,7 +249,8 @@ resets the count (spec 5.5.2).
 ### Logout `POST /v1/auth/logout`
 
 Ends the session of the token it carries (spec 5.5.1). Called by the user with a session token when they close the
-identity or the app. If the client never ends a session, the server ends it itself at `expiresAt`.
+identity or the app, or locks (spec 5.5.3). If the client never ends a session, the server ends it itself once it is
+unused for longer than `T_idle`, or at `expiresAt`.
 
 ```asn1
 LogoutRequest ::= NULL                     -- the session is the one of the token

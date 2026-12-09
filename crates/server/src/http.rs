@@ -56,7 +56,8 @@ where
 /// The authenticated user of a request with a session token (rule 5), with the token's nonce that
 /// identifies the session: `mac`, `context` and `expiresAt` through `SessionToken::verify`, then
 /// `Cert_sig` still listed in the directory (`403 senderRevoked`, which also tells a user removed
-/// by a CRL why), then the session not ended by *Logout* or a CRL (`401 sessionInvalid`).
+/// by a CRL why), then the session not ended by *Logout*, `T_idle` without use or a CRL
+/// (`401 sessionInvalid`). A request that passes uses the session.
 pub struct Session(pub UserId, pub Vec<u8>);
 
 impl FromRequestParts<SharedState> for Session {

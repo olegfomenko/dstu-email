@@ -632,7 +632,31 @@ async fn auth_success_returns_a_working_token_and_the_server_time() {
     app.list(0, &token).await.ok::<ListMessagesResponse>();
 }
 
-// ---- Logout and the cooldown (5.5.1, 5.5.2) ----
+// ---- Logout, inactivity and the cooldown (5.5.1, 5.5.2) ----
+
+#[tokio::test]
+async fn a_session_unused_for_longer_than_t_idle_ends_and_each_use_keeps_it_open() {
+    use protocol::auth::T_IDLE_SECS;
+    let Some(mut app) = app().await else {
+        return;
+    };
+    let mut alice = app.register("Alice").await;
+    let used = app.login(&mut alice).await;
+    let idle = app.login(&mut alice).await;
+    // a use just within T_idle keeps the session open for T_idle from then
+    app.set_now(NOW + T_IDLE_SECS);
+    app.list(0, &used).await.ok::<ListMessagesResponse>();
+    app.set_now(NOW + T_IDLE_SECS + 1);
+    app.list(0, &idle)
+        .await
+        .expect(401, ApiErrorReason::SessionInvalid);
+    app.list(0, &used).await.ok::<ListMessagesResponse>();
+    // ended, not only idle: a later use does not bring it back
+    app.set_now(NOW + 1);
+    app.list(0, &idle)
+        .await
+        .expect(401, ApiErrorReason::SessionInvalid);
+}
 
 #[tokio::test]
 async fn logout_and_crls_end_sessions_and_a_session_never_opened_is_401() {

@@ -12,7 +12,7 @@ mod enrolments;
 mod types;
 
 use der::{Decode, Encode};
-use protocol::auth::{CHALLENGE_VALIDITY_SECS, N_FAIL, T_COOLDOWN_SECS, T_FAIL_SECS};
+use protocol::auth::{CHALLENGE_VALIDITY_SECS, N_FAIL, T_COOLDOWN_SECS, T_FAIL_SECS, T_IDLE_SECS};
 use protocol::keys::{BlobId, MessageId, UserId};
 use protocol::pki::cert::Certificate;
 use protocol::time::{UnixSeconds, TTL_SECS};
@@ -311,24 +311,30 @@ pub async fn take_nonce(
         .transpose()
 }
 
-/// Opens a session (5.5.1) under the token's nonce until `expires_at`.
+/// Opens a session (5.5.1) under the token's nonce at `now`, until `expires_at`.
 pub async fn insert_session(
     db: impl PgExecutor<'_>,
     nonce: &[u8],
     user: &UserId,
+    now: UnixSeconds,
     expires_at: UnixSeconds,
 ) -> StoreResult<()> {
-    sqlx::query("INSERT INTO sessions (nonce, user_id, expires_at) VALUES ($1, $2, $3)")
-        .bind(nonce)
-        .bind(user.as_slice())
-        .bind(to_db(expires_at))
-        .execute(db)
-        .await?;
+    sqlx::query(
+        "INSERT INTO sessions (nonce, user_id, expires_at, last_used_at) VALUES ($1, $2, $3, $4)",
+    )
+    .bind(nonce)
+    .bind(user.as_slice())
+    .bind(to_db(expires_at))
+    .bind(to_db(now))
+    .execute(db)
+    .await?;
     Ok(())
 }
 
-/// The storage checks of a session token (transport rule 5) in one round trip: whether `user` is
-/// listed at `now`, and whether the session under `nonce` is the user's, not ended and not expired.
+/// The storage checks of a session token (transport rule 5) in one statement: whether `user` is
+/// listed at `now`, and whether the session under `nonce` is the user's, not ended and not expired,
+/// and not unused for longer than `T_idle`. An open session is used at `now`; one unused for longer
+/// ends at `now`.
 pub async fn check_session(
     db: impl PgExecutor<'_>,
     nonce: &[u8],
@@ -336,13 +342,18 @@ pub async fn check_session(
     now: UnixSeconds,
 ) -> StoreResult<(bool, bool)> {
     Ok(sqlx::query_as(&format!(
-        "SELECT EXISTS (SELECT 1 FROM users WHERE user_id = $1 AND {LISTED}), \
-         EXISTS (SELECT 1 FROM sessions WHERE nonce = $3 AND user_id = $1 \
-           AND ended_at IS NULL AND expires_at > $2)"
+        "WITH s AS (UPDATE sessions SET \
+           last_used_at = CASE WHEN last_used_at >= $4 THEN $2 ELSE last_used_at END, \
+           ended_at = CASE WHEN last_used_at >= $4 THEN NULL ELSE $2 END \
+           WHERE nonce = $3 AND user_id = $1 AND ended_at IS NULL AND expires_at > $2 \
+           RETURNING ended_at IS NULL AS open) \
+         SELECT EXISTS (SELECT 1 FROM users WHERE user_id = $1 AND {LISTED}), \
+           COALESCE((SELECT open FROM s), FALSE)"
     ))
     .bind(user.as_slice())
     .bind(to_db(now))
     .bind(nonce)
+    .bind(to_db(now.saturating_sub(T_IDLE_SECS)))
     .fetch_one(db)
     .await?)
 }

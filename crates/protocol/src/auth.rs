@@ -23,6 +23,8 @@ pub const CHALLENGE_VALIDITY_SECS: u64 = 60;
 pub const N_FAIL: u32 = 5;
 pub const T_FAIL_SECS: u64 = 15 * 60;
 pub const T_COOLDOWN_SECS: u64 = 15 * 60;
+/// `T_idle` of 5.12.1: a session unused for longer ends (5.5.1).
+pub const T_IDLE_SECS: u64 = 15 * 60;
 // a failure after a cooldown is then more than T_fail after the one that started it, so the count
 // starts again (5.5.2) with no rule of its own
 const _: () = assert!(T_COOLDOWN_SECS >= T_FAIL_SECS);

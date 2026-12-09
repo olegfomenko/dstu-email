@@ -53,6 +53,7 @@
     - [5.5 Authentication](#55-authentication)
         - [5.5.1 Session end](#551-session-end)
         - [5.5.2 Failed authentications](#552-failed-authentications)
+        - [5.5.3 Client lock and re-authentication](#553-client-lock-and-re-authentication)
     - [5.6 Message structure](#56-message-structure)
         - [5.6.1 OuterEnvelope](#561-outerenvelope)
         - [5.6.2 EnvelopedData](#562-envelopeddata)
@@ -274,8 +275,8 @@ organization, so it does not bind this system. Following these standards is our 
 - Keeping the directory exact, including removing revoked and expired certificates;
 - Authenticating every user before accepting a submission, issuing fresh nonces and session tokens, and refusing
   requests without a valid token ([5.5](#55-authentication));
-- Ending sessions at logout, expiry and revocation, and putting a `UserID` in cooldown after repeated failed
-  authentications ([5.5.1](#551-session-end), [5.5.2](#552-failed-authentications));
+- Ending sessions at logout, expiry, inactivity and revocation, and putting a `UserID` in cooldown after repeated
+  failed authentications ([5.5.1](#551-session-end), [5.5.2](#552-failed-authentications));
 - Rejecting a second submission of a `messageId` within `T_dup` ([5.7](#57-sending-protocol));
 - Rejecting a submission whose recipient key entries do not match `recipients` ([5.7](#57-sending-protocol));
 - Accepting one enrolment per registered, unexpired invitation and relaying its CMC requests and responses between the
@@ -1659,11 +1660,12 @@ opaque, adds it to every request ([5.7](#57-sending-protocol), [5.8](#58-receivi
 the pinned server([5.12.4](#5124-fixed-field-values)), keeps it in memory only, and ends the session
 ([5.5.1](#551-session-end)) and discards the token at exit.
 
-The server keeps a record of every session it issued, identified by the token's `nonce`, until its `expiresAt`. On
-every request the server verifies: `mac` under `K_session` (constant-time comparison), `context`, `expiresAt > now`,
-that the session has not ended ([5.5.1](#551-session-end)), and that `Cert_sig` for `userId` is not revoked
-([4.6](#46-certificate-management)), which refuses the tokens of a revoked user without a revocation list
-([5.4](#54-revocation)). A request that fails any of these MUST be refused and the client re-authenticates.
+The server keeps a record of every session it issued, identified by the token's `nonce`, with the time it was last used,
+until its `expiresAt`. On every request the server verifies: `mac` under `K_session` (constant-time comparison),
+`context`, `expiresAt > now`, that the session has not ended ([5.5.1](#551-session-end)), and that `Cert_sig` for
+`userId` is not revoked ([4.6](#46-certificate-management)), which refuses the tokens of a revoked user without a
+revocation list ([5.4](#54-revocation)). A request that fails any of these MUST be refused, and the client
+re-authenticates ([5.5.3](#553-client-lock-and-re-authentication)).
 
 The token is bearer material protected in transit by the pinned TLS connection. The
 `T_session` ([5.12.1](#5121-sizes-and-times)) bounds the damage from a token leaked on a compromised device that never
@@ -1676,6 +1678,8 @@ A session ends at the first of:
 - **Logout:** the client ends its session by notifying the server about it. The server refuses the token
   from then on.
 - **Expiry:** at `expiresAt` the server ends the session itself.
+- **Inactivity:** a session unused for longer than `T_idle` ([5.12.1](#5121-sizes-and-times)) ends. The server records
+  this session as ended.
 - **Revocation:** a CRL that removes the user ends all sessions of that user ([5.4](#54-revocation)).
 
 ### 5.5.2 Failed authentications
@@ -1687,6 +1691,26 @@ them, the server puts that `UserID` in cooldown for `T_cooldown` ([5.12.1](#5121
 - The cooldown ends by itself after `T_cooldown`, and the count starts again. A successful authentication resets the
   count;
 - Sessions opened before the cooldown are not ended, since the failures may come from someone else.
+
+### 5.5.3 Client lock and re-authentication
+
+If the user do nothing for `T_idle` ([5.12.1](#5121-sizes-and-times)) in client app, the client locks the application,
+assuming it:
+
+- hides message content,
+- ends the session ([5.5.1](#551-session-end)),
+- discards the session token
+
+The client asks for the PIN before the user can continue. The client also offers an explicit Lock action that does the
+same at any time.
+
+The client authenticates again with a new challenge ([5.5](#55-authentication)), only after the user enters the PIN,
+and when:
+
+- The client locked after `T_idle` without user input, or by the Lock action;
+- The hardware token was removed. The client also discards the session token and hides message content;
+- The server answered `401 sessionInvalid`;
+- The session token expired (`expiresAt`).
 
 ## 5.6 Message structure
 
@@ -2344,7 +2368,8 @@ REJECTED ([5.8.1](#581-verification-order)), the recipient is not sent to, or th
 |-----------------------------------------|-------------------------|
 | TTL (used in the `date` check)          | 24 h                    |
 | Challenge validity                      | 60 s                    |
-| `T_session` (session token lifetime)    | TBD                     |
+| `T_session` (session token lifetime)    | 12 h (default)          |
+| `T_idle` (inactivity limit)             | 15 min                  |
 | `N_fail` (failed authentications)       | 5                       |
 | `T_fail` (gap between counted failures) | 15 min                  |
 | `T_cooldown` (cooldown of a `UserID`)   | 15 min                  |

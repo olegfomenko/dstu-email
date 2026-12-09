@@ -91,6 +91,7 @@ pub async fn authenticate(
         state.store.pool(),
         token.body.nonce.as_bytes(),
         &user,
+        now,
         expires_at,
     )
     .await?;
