@@ -20,12 +20,14 @@ that protocol.
    encoded `DEFAULT` values are rejected. Blob bodies are `application/octet-stream` and hold the ciphertext bytes.
 
 5. **Session token.** Every operation called by the user with a session token (as stated under it) carries
-   `Authorization: Bearer <t>`, where `<t>` is `base64url(DER(SessionToken))` (RFC 4648 §5, no padding, no line
-   breaks). The token comes from *Submit auth response*, works over any TLS connection to the pinned server, and the
-   client keeps it in memory only. On every operation with a session, before reading the body, the server verifies the
-   token: `mac` under `K_session` (constant-time comparison), `context` = `"MAIL-SESSION-v1"`, `expiresAt` > now, and
-   `userId` still listed in the directory. A user is listed while no CRL has removed them and both certificates are
-   within their validity (spec 4.6); lookups, recipients and sessions see listed users only.
+   `Authorization: Bearer <t>`, where `<t>` is `base64url(DER(SessionToken))` (RFC 4648 §5, no padding, no line breaks).
+   The token comes from *Submit auth response*, works over any TLS connection to the pinned server, and the client keeps
+   it in memory only. On every operation with a session, before reading the body, the server verifies the token: `mac`
+   under `K_session` (constant-time comparison), `context` = `"MAIL-SESSION-v1"`, `expiresAt` > now, the session not
+   ended by *Logout*, inactivity longer than `T_idle` or revocation (spec 5.5.1), and `userId` still listed in the
+   directory. A user is listed while no CRL has removed them and both certificates are within their validity (spec 4.6);
+   lookups, recipients and sessions see listed users only. The server
+   ends a session unused for longer than `T_idle` and answers `401 sessionInvalid`.
 
 6. **Operations without a session.** The CA operations (*CA register invitation*, *CA answer certification
    requests*, *CA answer decrypted challenge*, *CA upload certificates* and *CA upload CRL*) carry content signed by
@@ -37,8 +39,9 @@ that protocol.
 
 7. **Errors.** Status codes are 200, 400, 401, 403, 404, 409 and 503 only. Success is always 200. Every other status
    carries a DER `ApiError` body (`application/x-der`). Each `ApiErrorReason` maps to one status, given in the module.
-   On 401 the client authenticates again, on 403 it stops and shows the reason, and on 503 it retries later with
-   backoff. Every server fault, overload or unreachable store is `503 unknownStatus` and reveals nothing more.
+   On 401 the client authenticates again with a new challenge, after `sessionInvalid` only once the user enters the PIN
+   (spec 5.5.3); on 403 it stops and shows the reason, and on 503 it retries later with backoff. Every server fault,
+   overload or unreachable store is `503 unknownStatus` and reveals nothing more.
 
 8. **Time.** Every time value is `GeneralizedTime` in UTC, `YYYYMMDDHHMMSSZ`. The `serverTime` of
    *Submit auth response* gives the client its clock offset. The client refuses an offset of more than 1 h (spec
@@ -175,7 +178,7 @@ ApiError ::= SEQUENCE {
 ApiErrorReason ::= ENUMERATED {
   rejected             (1),   -- 400  malformed request: transport rules, DER, version, field rules
   invalid              (2),   -- 400  certificate, CRL or CA-signed structure fails profile, signature or time
-  sessionInvalid       (3),   -- 401  session token missing, malformed, wrong mac or context, or expired
+  sessionInvalid       (3),   -- 401  session token missing, malformed, wrong mac or context, expired or ended
   challengeInvalid     (4),   -- 401  nonce not issued, already used, or older than 60 s
   authenticationFailed (5),   -- 401  Cert_sig fails validation or AuthTBS signature invalid
   senderRevoked        (6),   -- 403  caller's Cert_sig is not in the directory
@@ -187,7 +190,8 @@ ApiErrorReason ::= ENUMERATED {
   certificateRevoked   (12),  -- 409  certificate or UserID was removed by a CRL
   staleCrl             (13),  -- 409  cRLNumber not greater than the last applied
   unknownStatus        (14),  -- 503  server cannot answer now; retry later
-  quotaExceeded        (15) } -- 403  the caller's stored messages and blobs would exceed the quota (rule 10)
+  quotaExceeded        (15),  -- 403  the caller's stored messages and blobs would exceed the quota (rule 10)
+  authCooldown         (16) } -- 403  the UserID is in cooldown after repeated failed authentications (spec 5.5.2)
 
 END
 ```
@@ -215,7 +219,8 @@ GetChallengeResponse ::= SEQUENCE {
   issuedAt      GeneralizedTime }          -- AuthTBS.issuedAt
 ```
 
-**Failures:** `403 senderRevoked` when `Cert_sig` of `userId` is not in the directory.
+**Failures:** `403 authCooldown` when `userId` is in cooldown after failed authentications (spec 5.5.2);
+`403 senderRevoked` when `Cert_sig` of `userId` is not in the directory.
 
 ### Submit auth response `POST /v1/auth/response`
 
@@ -234,10 +239,27 @@ AuthenticateResponse ::= SEQUENCE {
 ```
 
 **Failures:** `401 challengeInvalid` when the nonce was not issued by this server, was already used, or
-`now − issuedAt > 60 s`; `403 senderRevoked` when `Cert_sig` of the stored `userId` is no longer in the directory;
-`401 authenticationFailed` when `Cert_sig` fails the certificate profile or path validation to `CA_root`, or when the
-signature does not verify over `AuthTBS` rebuilt from `"MAIL-AUTH-v1"`, the server's `serverId`, the stored `nonce`,
-`issuedAt`, `userId` and the exporter value of this connection.
+`now − issuedAt > 60 s`; `403 authCooldown` when the stored `userId` is in cooldown (spec 5.5.2); `403 senderRevoked`
+when `Cert_sig` of the stored `userId` is no longer in the directory; `401 authenticationFailed` when `Cert_sig` fails
+the certificate profile or path validation to `CA_root`, or when the signature does not verify over `AuthTBS` rebuilt
+from `"MAIL-AUTH-v1"`, the server's `serverId`, the stored `nonce`, `issuedAt`, `userId` and the exporter value of this
+connection. Every `authenticationFailed` counts toward the cooldown of the stored `userId`. A successful authentication
+resets the count (spec 5.5.2).
+
+### Logout `POST /v1/auth/logout`
+
+Ends the session of the token it carries (spec 5.5.1). Called by the user with a session token when they close the
+identity or the app, or locks (spec 5.5.3). If the client never ends a session, the server ends it itself once it is
+unused for longer than `T_idle`, or at `expiresAt`.
+
+```asn1
+LogoutRequest ::= NULL                     -- the session is the one of the token
+
+LogoutResponse ::= SEQUENCE {
+  endedAt       GeneralizedTime }
+```
+
+**Failures:** none beyond the transport rules.
 
 ### Lookup certificates `POST /v1/certificates/lookup`
 
@@ -368,8 +390,8 @@ RegisterInviteResponse ::= SEQUENCE {
 or `validityDays` is 0 (one outside 0 to 2^32 − 1 is not DER of the type: `400 rejected`); `409 duplicate` when
 `enrolmentId` is registered with a different invitation.
 
-**On success:** the invitation is stored with the time of registration. The same invitation registered again is answered
-200.
+**On success:** the invitation is stored with the time of registration. The same invitation registered again is
+answered 200.
 
 ### Submit certification requests `POST /v1/enrolment/request`
 

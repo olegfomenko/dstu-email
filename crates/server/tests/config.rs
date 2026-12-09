@@ -8,7 +8,7 @@ fn example_file_parses_and_defaults_apply() {
     let c = Config::from_toml(text).unwrap();
     assert_eq!(c.listen, "127.0.0.1:8443");
     assert_eq!(c.server_id, "mail.example");
-    assert_eq!(c.t_session_secs, 3600);
+    assert_eq!(c.t_session_secs, 12 * 3600);
     assert_eq!(c.tls.cert_pem, PathBuf::from("tls-cert.pem"));
     assert_eq!(c.ca.root_der, PathBuf::from("ca_root.der"));
     assert_eq!(c.store.url, "postgres://mail:password@127.0.0.1/mail");
@@ -25,7 +25,7 @@ fn example_file_parses_and_defaults_apply() {
         url = "postgres://u:p@h/db"
     "#;
     let c = Config::from_toml(minimal).unwrap();
-    assert_eq!(c.t_session_secs, 3600);
+    assert_eq!(c.t_session_secs, 12 * 3600);
 }
 
 #[test]

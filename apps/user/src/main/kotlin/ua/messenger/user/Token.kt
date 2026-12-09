@@ -41,13 +41,13 @@ fun tokenMessage(e: Exception): String {
     }
 }
 
-/** The token PIN, with what to do when it is forgotten. */
+/** The token PIN, with what to do when it is forgotten unless `help` is off. */
 @Composable
-fun PinField(pin: String, onChange: (String) -> Unit) {
+fun PinField(pin: String, help: Boolean = true, onChange: (String) -> Unit) {
     var forgot by remember { mutableStateOf(false) }
     Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Field("Token PIN", pin, Modifier.width(300.dp), password = true, onChange = onChange)
-        Quiet("Forgot the PIN?") { forgot = true }
+        if (help) Quiet("Forgot the PIN?") { forgot = true }
     }
     if (forgot) {
         Banner("Contact your CA. Re-enrolment gives you a new UserID.", Tone.NEUTRAL, onDismiss = { forgot = false })

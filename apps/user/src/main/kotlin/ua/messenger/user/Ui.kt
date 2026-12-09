@@ -10,11 +10,13 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -42,6 +44,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
@@ -129,6 +132,7 @@ enum class Glyph(val path: String) {
         "M3.5 5h9a1.5 1.5 0 0 1 1.5 1.5v4a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 10.5v-4A1.5 1.5 0 0 1 3.5 5z" +
             "M5 5V3.5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1V5M5 8.5h.01M8 8.5h.01M11 8.5h.01",
     ),
+    LOCK("M4.5 7h7a1.5 1.5 0 0 1 1.5 1.5v4a1.5 1.5 0 0 1-1.5 1.5h-7A1.5 1.5 0 0 1 3 12.5v-4A1.5 1.5 0 0 1 4.5 7zM5.5 7V5a2.5 2.5 0 0 1 5 0v2"),
     ;
 
     val vector: ImageVector by lazy {
@@ -313,6 +317,53 @@ fun FolderField(label: String, value: String, folder: Boolean = true, onChange: 
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Field(null, value, Modifier.weight(1f), mono = true, onChange = onChange)
             Secondary("Choose…") { choose(label, folder)?.let { onChange(it.absolutePath) } }
+        }
+    }
+}
+
+/**
+ * Where an identity's keys are, as a small tag: accented with the token's serial number, plain for
+ * a file. A fact about the identity, unlike the status of a [Chip].
+ */
+@Composable
+fun KeysTag(serial: String?) {
+    val color = if (serial != null) C.accent else C.ink2
+    val shape = RoundedCornerShape(4.dp)
+    Row(
+        Modifier.background(if (serial != null) C.accentTint else C.surface, shape)
+            .border(1.dp, if (serial != null) Color(0xFFC9D4F2) else C.line, shape)
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        GlyphIcon(if (serial != null) Glyph.TOKEN else Glyph.FILE, color, 10.dp)
+        Text(if (serial != null) "On token ·" else "In file", color = color, fontSize = 11.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium)
+        serial?.let { Text(it, color = color, style = MONO.copy(fontSize = 11.sp, lineHeight = 16.sp)) }
+    }
+}
+
+/** A labelled value the user cannot change, in a field's frame. */
+@Composable
+fun ReadOnlyField(label: String, value: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Label(label)
+        Text(
+            value, Modifier.fillMaxWidth().background(C.sidebar, SHAPE).border(1.dp, C.border, SHAPE)
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            color = C.ink2, style = MONO,
+        )
+    }
+}
+
+/** News for the user, not an error: a grey edge on the left, `glyph` and `text`. */
+@Composable
+fun Notice(text: String, glyph: Glyph) {
+    val shape = RoundedCornerShape(10.dp)
+    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).clip(shape).background(C.surface).border(1.dp, C.line, shape)) {
+        Box(Modifier.width(4.dp).fillMaxHeight().background(C.disabled))
+        Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            GlyphIcon(glyph, C.ink2)
+            Text(text, color = C.ink, fontSize = 13.sp, lineHeight = 18.sp)
         }
     }
 }

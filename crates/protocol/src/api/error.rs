@@ -17,7 +17,8 @@ pub enum ApiErrorReason {
     Rejected = 1,
     /// 400: certificate, CRL or CA-signed structure fails profile, signature or time.
     Invalid = 2,
-    /// 401: session token missing, malformed, wrong mac or context, or expired.
+    /// 401: session token missing, malformed, wrong mac or context, or expired, or its session
+    /// ended (5.5.1).
     SessionInvalid = 3,
     /// 401: nonce not issued, already used, or older than 60 s.
     ChallengeInvalid = 4,
@@ -44,6 +45,8 @@ pub enum ApiErrorReason {
     UnknownStatus = 14,
     /// 403: the caller's stored messages and blobs would exceed the quota (transport rule 10).
     QuotaExceeded = 15,
+    /// 403: the `UserID` is in cooldown after repeated failed authentications (5.5.2).
+    AuthCooldown = 16,
 }
 
 impl ApiErrorReason {
@@ -53,7 +56,7 @@ impl ApiErrorReason {
         match self {
             Rejected | Invalid => 400,
             SessionInvalid | ChallengeInvalid | AuthenticationFailed => 401,
-            SenderRevoked | NotRecipient | QuotaExceeded => 403,
+            SenderRevoked | NotRecipient | QuotaExceeded | AuthCooldown => 403,
             NotFound | RecipientUnknown | BlobUnknown => 404,
             Duplicate | CertificateRevoked | StaleCrl => 409,
             UnknownStatus => 503,

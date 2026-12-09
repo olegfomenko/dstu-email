@@ -5,7 +5,7 @@
 //! ```toml
 //! listen = "127.0.0.1:8443"
 //! server_id = "mail.example"
-//! t_session_secs = 3600
+//! t_session_secs = 43200
 //!
 //! [tls]
 //! cert_pem = "tls-cert.pem"
@@ -33,7 +33,7 @@ pub struct Config {
     pub listen: String,
     /// `serverId` of the challenge: the server's DNS name (5.5).
     pub server_id: String,
-    /// `T_session`, the session token lifetime in seconds.
+    /// `T_session`, the session token lifetime in seconds; 12 h by default (5.12.1).
     #[serde(default = "default_t_session")]
     pub t_session_secs: u64,
     pub tls: Tls,
@@ -42,7 +42,7 @@ pub struct Config {
 }
 
 fn default_t_session() -> u64 {
-    3600
+    12 * 3600
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]

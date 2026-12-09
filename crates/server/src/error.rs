@@ -52,6 +52,9 @@ impl Fail {
     pub fn quota_exceeded() -> Fail {
         Fail::reason(ApiErrorReason::QuotaExceeded)
     }
+    pub fn auth_cooldown() -> Fail {
+        Fail::reason(ApiErrorReason::AuthCooldown)
+    }
     pub fn unknown_status() -> Fail {
         Fail::reason(ApiErrorReason::UnknownStatus)
     }

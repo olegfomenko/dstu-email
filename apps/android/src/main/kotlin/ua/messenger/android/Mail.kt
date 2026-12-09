@@ -109,6 +109,12 @@ fun Workspace(model: UserModel) {
             delay(30_000)
         }
     }
+    LaunchedEffect(service) {
+        while (true) {
+            delay(5_000)
+            model.checkIdle()
+        }
+    }
     val me = service.profile.userId
     // switching tabs keeps the screen
     Screens(page, key = { if (it in TABS) Page.Inbox else it }) { p ->

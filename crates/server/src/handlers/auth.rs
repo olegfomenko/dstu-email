@@ -1,9 +1,11 @@
-//! *Get challenge* and *Submit auth response* (5.5).
+//! *Get challenge*, *Submit auth response* and *Logout* (5.5), with the cooldown of a `UserID`
+//! after failed authentications (5.5.2).
 
 use axum::extract::{Extension, State};
 use axum::response::Response;
 use protocol::api::types::{
     AuthenticateRequest, AuthenticateResponse, GetChallengeRequest, GetChallengeResponse,
+    LogoutRequest, LogoutResponse,
 };
 use protocol::auth::{Challenge, SessionToken, SessionTokenBody, CHALLENGE_VALIDITY_SECS};
 use protocol::keys::UserId;
@@ -15,11 +17,11 @@ use uapkic::dstu4145::Signature;
 use super::curve;
 use crate::app::{AppState, SharedState};
 use crate::error::{Fail, Result};
-use crate::http::{der_ok, Anonymous, ChannelBinding, Der};
+use crate::http::{der_ok, Anonymous, ChannelBinding, Der, Session};
 use crate::store;
 
-/// `POST /v1/auth/challenge`. Failure: `403 senderRevoked` when `Cert_sig` of `userId` is not in
-/// the directory.
+/// `POST /v1/auth/challenge`. Failures in order: `403 authCooldown` while `userId` is in cooldown,
+/// `403 senderRevoked` when `Cert_sig` of `userId` is not in the directory.
 pub async fn get_challenge(
     _: Anonymous,
     State(state): State<SharedState>,
@@ -27,6 +29,9 @@ pub async fn get_challenge(
 ) -> Result<Response> {
     let user = req.value.user_id()?;
     let now = state.now();
+    if store::in_cooldown(state.store.pool(), &user, now).await? {
+        return Err(Fail::auth_cooldown());
+    }
     if !store::is_listed(state.store.pool(), &user, now).await? {
         return Err(Fail::sender_revoked());
     }
@@ -35,8 +40,10 @@ pub async fn get_challenge(
     der_ok(&GetChallengeResponse::new(&state.server_id, &nonce, now).map_err(Fail::fault)?)
 }
 
-/// `POST /v1/auth/response`. Failures in order: `401 challengeInvalid`, `403 senderRevoked`,
-/// `401 authenticationFailed`. The nonce is used up whatever the outcome.
+/// `POST /v1/auth/response`. Failures in order: `401 challengeInvalid`, `403 authCooldown`,
+/// `403 senderRevoked`, `401 authenticationFailed`. The nonce is used up whatever the outcome.
+/// Every `authenticationFailed` counts toward the cooldown of the user; a success resets the count
+/// and opens a session.
 pub async fn authenticate(
     _: Anonymous,
     State(state): State<SharedState>,
@@ -52,6 +59,9 @@ pub async fn authenticate(
     if now < issued_at || now - issued_at > CHALLENGE_VALIDITY_SECS {
         return Err(Fail::challenge_invalid());
     }
+    if store::in_cooldown(state.store.pool(), &user, now).await? {
+        return Err(Fail::auth_cooldown());
+    }
     let record = store::get_listed_user(state.store.pool(), &user, now)
         .await?
         .ok_or_else(Fail::sender_revoked)?;
@@ -60,7 +70,7 @@ pub async fn authenticate(
         nonce,
         issued_at,
     };
-    verify_response(
+    let verified = verify_response(
         &state,
         &challenge,
         &user,
@@ -68,11 +78,37 @@ pub async fn authenticate(
         &cb,
         &signature,
         now,
-    )?;
+    );
+    if let Err(e) = verified {
+        store::record_failure(state.store.pool(), &user, now).await?;
+        return Err(e);
+    }
 
     // from here on every failure is the server's own (transport rule 7)
     let token = issue_token(&state, &user, now)?;
+    let expires_at = now.saturating_add(state.t_session);
+    store::insert_session(
+        state.store.pool(),
+        token.body.nonce.as_bytes(),
+        &user,
+        now,
+        expires_at,
+    )
+    .await?;
+    store::clear_failures(state.store.pool(), &user).await?;
     der_ok(&AuthenticateResponse::new(token, now).map_err(Fail::fault)?)
+}
+
+/// `POST /v1/auth/logout`: ends the session of the token (5.5.1). No failures beyond the transport
+/// rules.
+pub async fn logout(
+    State(state): State<SharedState>,
+    Session(_, nonce): Session,
+    _req: Der<LogoutRequest>,
+) -> Result<Response> {
+    let now = state.now();
+    store::end_session(state.store.pool(), &nonce, now).await?;
+    der_ok(&LogoutResponse::new(now).map_err(Fail::fault)?)
 }
 
 /// `Cert_sig` issued by `CA_root` and valid at `now`, and the signature over the challenge with

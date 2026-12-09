@@ -32,6 +32,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -125,10 +128,21 @@ fun App() {
     }
 
     AppTheme {
-        Box(Modifier.fillMaxSize().background(Color.White)) {
+        // any key or touch keeps the identity from locking (5.5.3)
+        val input = Modifier.onPreviewKeyEvent { model.touched(); false }.pointerInput(model) {
+            awaitPointerEventScope {
+                while (true) {
+                    awaitPointerEvent(PointerEventPass.Initial)
+                    model.touched()
+                }
+            }
+        }
+        Box(Modifier.fillMaxSize().background(Color.White).then(input)) {
+            val locked = model.locked
             val screen: Any = when {
                 model.service != null -> "open"
                 model.enrolment != null -> "waiting"
+                locked != null -> locked
                 model.ended != null -> "ended"
                 else -> start
             }
@@ -138,7 +152,8 @@ fun App() {
                     "waiting" -> WaitingScreen(model)
                     "ended" -> EndedScreen(model) { start = Start.New(newIdentityDir(context)) }
                     is Start.New -> NewIdentityScreen(model, s.dir) { start = Start.Choose }
-                    is Start.Open -> UnlockScreen(model, s.dir) { start = Start.Choose }
+                    is Start.Open -> UnlockScreen(model, s.dir, null) { start = Start.Choose }
+                    is Locked -> UnlockScreen(model, s.dir, s.why) { model.locked = null }
                     else -> StartScreen(model, open = { start = Start.Open(it) }) { start = Start.New(newIdentityDir(context)) }
                 }
             }
@@ -166,11 +181,6 @@ private fun StartScreen(model: UserModel, open: (File) -> Unit, new: () -> Unit)
     val context = LocalContext.current
     val list = remember(model.service, model.enrolment, model.ended) { identities(context).map { it to summary(it) } }
     Column(Modifier.fillMaxSize().background(C.window).statusBarsPadding().navigationBarsPadding().padding(20.dp)) {
-        if (model.tokenRemoved) {
-            Banner("The token was removed, so the identity was closed. Plug it in and open it again.", Tone.NEUTRAL) {
-                model.tokenRemoved = false
-            }
-        }
         Column(
             Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -193,10 +203,7 @@ private fun StartScreen(model: UserModel, open: (File) -> Unit, new: () -> Unit)
             }
         }
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Primary("New identity", icon = Glyph.PLUS) {
-                model.tokenRemoved = false
-                new()
-            }
+            Primary("New identity", icon = Glyph.PLUS, onClick = new)
             Text(
                 "A new identity needs the server file and a one-time code from your CA.",
                 Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 8.dp), color = C.ink2,
@@ -243,7 +250,7 @@ private fun summary(dir: File): Summary? = runCatching {
 
 /** The identity on this phone, opened with the token's PIN or its passphrase. */
 @Composable
-private fun UnlockScreen(model: UserModel, dir: File, back: () -> Unit) {
+private fun UnlockScreen(model: UserModel, dir: File, why: String?, back: () -> Unit) {
     val s = remember { summary(dir) }
     var secret by remember { mutableStateOf("") }
     var removing by remember { mutableStateOf(false) }
@@ -251,7 +258,8 @@ private fun UnlockScreen(model: UserModel, dir: File, back: () -> Unit) {
     Screen(
         background = C.window,
         top = {
-            RoundButton(Glyph.BACK, "Back", enabled = !model.busy, onClick = back)
+            // a locked identity is left with the system back only, as in the design
+            if (why == null) RoundButton(Glyph.BACK, "Back", enabled = !model.busy, onClick = back)
             TopTitle("UA Messenger")
         },
         bottom = {
@@ -259,7 +267,8 @@ private fun UnlockScreen(model: UserModel, dir: File, back: () -> Unit) {
             Primary("Open", enabled = ready && s != null, busy = model.busy) { model.open(dir, secret) }
         },
     ) {
-        Title("Open your identity")
+        Title(if (why != null) "Unlock your identity" else "Open your identity")
+        why?.let { Notice(it, Glyph.LOCK) }
         ErrorBanner(model)
         if (s == null) {
             Banner("The identity on this phone cannot be read.", Tone.BAD)
@@ -279,11 +288,11 @@ private fun UnlockScreen(model: UserModel, dir: File, back: () -> Unit) {
         }
         if (s.token != null) {
             TokenPanel(model)
-            PinField(secret) { secret = it }
+            PinField(secret, help = why == null) { secret = it }
         } else {
             Field("Passphrase", secret, password = true) { secret = it }
         }
-        RemoveIdentity(dir, s.token, removing, { removing = it }, back)
+        if (why == null) RemoveIdentity(dir, s.token, removing, { removing = it }, back)
     }
 }
 
@@ -311,13 +320,13 @@ private fun RemoveIdentity(dir: File, token: String?, confirming: Boolean, confi
     }
 }
 
-/** The token PIN, with what to do when it is forgotten. */
+/** The token PIN, with what to do when it is forgotten unless `help` is off. */
 @Composable
-fun PinField(pin: String, onChange: (String) -> Unit) {
+fun PinField(pin: String, help: Boolean = true, onChange: (String) -> Unit) {
     var forgot by remember { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Field("Token PIN", pin, password = true, keyboard = androidx.compose.ui.text.input.KeyboardType.NumberPassword, onChange = onChange)
-        Link("Forgot the PIN?") { forgot = true }
+        if (help) Link("Forgot the PIN?") { forgot = true }
         if (forgot) Banner("Contact your CA. Re-enrolment gives you a new UserID.", Tone.NEUTRAL) { forgot = false }
     }
 }

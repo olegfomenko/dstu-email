@@ -31,6 +31,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
@@ -88,11 +91,22 @@ fun App() {
         }
     }
     AppTheme {
-        Box(Modifier.fillMaxSize().background(C.window)) {
+        // any key or pointer input keeps the identity from locking (5.5.3)
+        val input = Modifier.onPreviewKeyEvent { model.touched(); false }.pointerInput(model) {
+            awaitPointerEventScope {
+                while (true) {
+                    awaitPointerEvent(PointerEventPass.Initial)
+                    model.touched()
+                }
+            }
+        }
+        Box(Modifier.fillMaxSize().background(C.window).then(input)) {
             Column(Modifier.fillMaxSize()) {
+                val locked = model.locked
                 when {
                     model.service != null -> Workspace(model)
                     model.enrolment != null -> WaitingScreen(model)
+                    locked != null -> UnlockScreen(model, locked) { model.locked = null }
                     model.ended != null -> EndedScreen(model, again = { start = Start.NEW }, close = { start = Start.CHOOSE })
                     else -> when (start) {
                         Start.CHOOSE -> ChooseScreen(model) { start = it }
@@ -159,19 +173,10 @@ private fun ChooseScreen(model: UserModel, go: (Start) -> Unit) {
     }
     Box(Modifier.fillMaxSize().padding(40.dp), contentAlignment = Alignment.Center) {
         Column(Modifier.width(560.dp), verticalArrangement = Arrangement.spacedBy(24.dp)) {
-            if (model.tokenRemoved) {
-                Banner(
-                    "The token was removed, so the identity was closed. Plug it in and open it again.", Tone.NEUTRAL,
-                    onDismiss = { model.tokenRemoved = false },
-                )
-            }
             Text("UA Messenger", style = MaterialTheme.typography.headlineSmall)
             Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 ChoiceCard("Open identity", Glyph.FOLDER, primary = false, Modifier.weight(1f)) { go(Start.OPEN) }
-                ChoiceCard("New identity", Glyph.PLUS, primary = true, Modifier.weight(1f)) {
-                    model.tokenRemoved = false
-                    go(Start.NEW)
-                }
+                ChoiceCard("New identity", Glyph.PLUS, primary = true, Modifier.weight(1f)) { go(Start.NEW) }
             }
         }
     }
@@ -188,12 +193,9 @@ private fun OpenScreen(model: UserModel, back: () -> Unit) {
 
     FormScreen(model, "Open identity", back) {
         FolderField("Identity folder", dir) { dir = it }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (pending) Chip("Enrolment pending", Tone.ATTENTION)
-            when {
-                serial != null -> Chip("On token · $serial", Tone.NEUTRAL)
-                inFile -> Chip("In file", Tone.NEUTRAL)
-            }
+            if (serial != null || inFile) KeysTag(serial)
         }
         // a token takes 4 to 64 characters, and each PIN it refuses costs an attempt
         val ready = if (serial != null) {
@@ -211,6 +213,35 @@ private fun OpenScreen(model: UserModel, back: () -> Unit) {
     }
 }
 
+/** The `locked` identity, opened again with its passphrase or PIN (5.5.3). */
+@Composable
+private fun UnlockScreen(model: UserModel, locked: Locked, back: () -> Unit) {
+    var secret by remember(locked) { mutableStateOf("") }
+    val serial = remember(locked) { tokenSerial(locked.dir) }
+    IdentityBar(locked.name) { Chip("Locked", Tone.NEUTRAL) }
+    Body {
+        Text("Unlock identity", style = MaterialTheme.typography.headlineSmall)
+        Notice(locked.why, Glyph.LOCK)
+        ErrorBanner(model)
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            ReadOnlyField("Identity folder", locked.dir.path)
+            KeysTag(serial)
+        }
+        val ready = if (serial != null) {
+            val token = TokenStatus(model)
+            PinField(secret, help = false) { secret = it }
+            token != null && secret.length in 4..64
+        } else {
+            Field("Passphrase", secret, Modifier.width(300.dp), password = true) { secret = it }
+            secret.isNotEmpty()
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Primary("Open", enabled = ready, busy = model.busy) { model.open(locked.dir, secret) }
+            Quiet("Cancel", enabled = !model.busy, onClick = back)
+        }
+    }
+}
+
 private enum class Section { INBOX, SENT, COMPOSE, CONTACTS }
 
 @Composable
@@ -223,6 +254,7 @@ private fun Workspace(model: UserModel) {
     val clipboard = LocalClipboardManager.current
     Repeat(service, 30_000, atOnce = true) { model.sync() }
     if (service.token != null) Repeat(service, 2_000) { model.checkToken() }
+    Repeat(service, 5_000) { model.checkIdle() }
     val me = service.profile.userId
     val inbox = model.messages.filter { it.from != me }
     val sent = model.messages.filter { it.from == me }
@@ -237,6 +269,7 @@ private fun Workspace(model: UserModel) {
                     },
                 )
                 Secondary("Check mail", enabled = !model.syncing, icon = Glyph.REFRESH) { model.sync() }
+                Secondary("Lock") { model.lock() }
                 Destructive("Close", enabled = !model.busy) { model.close() }
             }
             Row(Modifier.fillMaxSize()) {
@@ -244,7 +277,7 @@ private fun Workspace(model: UserModel) {
                     Text(service.displayName, Modifier.padding(horizontal = 12.dp), style = MaterialTheme.typography.titleMedium)
                     SelectionContainer(Modifier.padding(horizontal = 12.dp)) { Text(grouped(me), color = C.ink2, style = MONO) }
                     Box(Modifier.padding(horizontal = 12.dp)) {
-                        Chip(service.token?.let { "On token · $it" } ?: "In file", Tone.NEUTRAL)
+                        KeysTag(service.token)
                     }
                     Quiet("Copy my UserID", icon = Glyph.COPY) { clipboard.setText(AnnotatedString(me)) }
                     Spacer(Modifier.height(8.dp))

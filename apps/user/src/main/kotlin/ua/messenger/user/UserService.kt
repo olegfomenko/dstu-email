@@ -3,6 +3,7 @@ package ua.messenger.user
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
+import kotlin.concurrent.thread
 import ua.messenger.protocol.FfiException
 import ua.messenger.protocol.FileData
 import ua.messenger.protocol.KeyStore
@@ -44,6 +45,12 @@ const val TTL_SECONDS = 24 * 3600L
 
 /** Mailbox pages one sync reads at most (100 entries each). */
 private const val MAX_PAGES = 100
+
+/** The server ended the session (`401 sessionInvalid`): the identity locks (5.5.3). */
+class SessionEnded : IllegalStateException("the server ended the session")
+
+/** `LogoutRequest ::= NULL`, as DER. */
+private val LOGOUT_REQUEST = byteArrayOf(0x05, 0x00)
 
 /** The largest `OuterEnvelope` and blob the server stores (transport rule 9). */
 private const val MAX_MESSAGE = 1 shl 20
@@ -110,7 +117,7 @@ class UserService internal constructor(val dir: File, private val store: KeyStor
                 encodeAuthResponse(store, certSig, profile.serverId, challenge, cb)
             }
         } catch (e: ServerException) {
-            throw notListed(e)
+            throw explain(e)
         }
         val session = decodeAuthResponse(reply)
         val offset = session.serverTime.toLong() - nowSeconds().toLong()
@@ -122,27 +129,35 @@ class UserService internal constructor(val dir: File, private val store: KeyStor
         return session.authorization.also { authorization = it }
     }
 
-    /** Runs `call` with a session; on 401 authenticates again and retries once (rule 7). */
+    /**
+     * Runs `call` with the session, opened at the first call after the identity opened with its
+     * PIN. A session the server ended (401) is not renewed here: the identity locks, and only the
+     * PIN opens a new one (5.5.3, rule 7).
+     */
     private fun <T> session(call: (String) -> T): T {
         val current = authorization ?: authenticate()
         return try {
             call(current)
         } catch (e: ServerException) {
-            if (e.status != 401) throw notListed(e)
-            call(authenticate())
+            throw if (e.status == 401) SessionEnded() else explain(e)
         }
     }
 
-    /** senderRevoked is the API's answer, on any call, for a user the directory does not list. */
-    private fun notListed(e: ServerException): Exception =
-        if (e.status == 403 && e.reason == "SenderRevoked") {
-            IllegalStateException(
-                "the server does not list this identity: its pair was not uploaded, or it was revoked or has expired",
-                e,
-            )
-        } else {
-            e
-        }
+    /**
+     * senderRevoked is the API's answer, on any call, for a user the directory does not list;
+     * authCooldown, to authentication after repeated failures (5.5.2).
+     */
+    private fun explain(e: ServerException): Exception = when {
+        e.status == 403 && e.reason == "SenderRevoked" -> IllegalStateException(
+            "the server does not list this identity: its pair was not uploaded, or it was revoked or has expired",
+            e,
+        )
+        e.status == 403 && e.reason == "AuthCooldown" -> IllegalStateException(
+            "too many failed sign-ins to this identity: the server refuses it for a while; try again later",
+            e,
+        )
+        else -> e
+    }
 
     /** The validated pairs of `userIds` (base32) the directory lists. */
     private fun lookup(userIds: List<String>): List<Pair> {
@@ -332,8 +347,18 @@ class UserService internal constructor(val dir: File, private val store: KeyStor
     /** Whether the token is still plugged in; only for a token identity. */
     fun tokenPresent(): Boolean = store.tokenPresent()
 
+    /**
+     * Closes the key store at once and ends the session on the server (5.5.1) in the background,
+     * so that an unreachable server holds nothing up; the desktop app, quitting, waits for it a
+     * while. Best effort: a session the server does not hear of ends at its expiry.
+     */
     override fun close() {
-        http.close()
+        val current = authorization
+        authorization = null
+        thread(name = CLOSING_THREAD) {
+            if (current != null) runCatching { http.post("/v1/auth/logout", LOGOUT_REQUEST, current) }
+            http.close()
+        }
         closeStore(dir, store)
     }
 }

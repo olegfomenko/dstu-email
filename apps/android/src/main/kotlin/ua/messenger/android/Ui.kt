@@ -15,9 +15,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -124,6 +126,7 @@ enum class Glyph(val path: String) {
         "M3.5 5h9a1.5 1.5 0 0 1 1.5 1.5v4a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 10.5v-4A1.5 1.5 0 0 1 3.5 5z" +
             "M5 5V3.5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1V5",
     ),
+    LOCK("M4.5 7h7a1.5 1.5 0 0 1 1.5 1.5v4a1.5 1.5 0 0 1-1.5 1.5h-7A1.5 1.5 0 0 1 3 12.5v-4A1.5 1.5 0 0 1 4.5 7zM5.5 7V5a2.5 2.5 0 0 1 5 0v2"),
     ;
 
     val vector: ImageVector by lazy {
@@ -459,6 +462,19 @@ fun Banner(text: String, tone: Tone, onDismiss: (() -> Unit)? = null) {
             Box(Modifier.size(44.dp).tap(CircleShape, onClick = it).semantics { contentDescription = "Dismiss" }, contentAlignment = Alignment.Center) {
                 GlyphIcon(Glyph.CLOSE, tone.fg, 16.dp)
             }
+        }
+    }
+}
+
+/** News for the user, not an error: a grey edge on the left, `glyph` and `text`. */
+@Composable
+fun Notice(text: String, glyph: Glyph) {
+    val shape = RoundedCornerShape(14.dp)
+    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).clip(shape).background(C.surface).border(1.dp, C.line, shape)) {
+        Box(Modifier.width(4.dp).fillMaxHeight().background(C.disabled))
+        Row(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            GlyphIcon(glyph, C.ink2)
+            Text(text, color = C.ink, style = MaterialTheme.typography.bodyMedium)
         }
     }
 }

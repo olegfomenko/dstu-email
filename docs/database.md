@@ -39,6 +39,9 @@ erDiagram
         bytea ski_enc "SKI of Cert_enc; matched against rid on submission"
         bigint revoked_by FK "NULL while listed; never deleted"
         bigint not_after "earlier notAfter of the pair; listed only before it"
+        int fail_count "failed authentications in a row, each within T_fail of the one before"
+        bigint last_failed_at "time of the last failed authentication"
+        bigint cooldown_until "end of the last cooldown; NULL if never in one"
     }
     revoked_serials {
         bytea serial PK "every serial of every applied CRL"
@@ -48,6 +51,13 @@ erDiagram
         bytea nonce PK "32 bytes, used once"
         bytea user_id
         bigint issued_at "expires after 60 s"
+    }
+    sessions {
+        bytea nonce PK "SessionTokenBody.nonce, 16 bytes"
+        bytea user_id
+        bigint expires_at "SessionTokenBody.expiresAt"
+        bigint last_used_at "time of the last request with the token"
+        bigint ended_at "NULL while open; set by Logout, T_idle unused or a CRL"
     }
     messages {
         bytea message_id PK
@@ -89,9 +99,10 @@ erDiagram
     crls ||--o{ revoked_serials: "carried"
     crls |o--o{ users: "removed by"
     users ||..o{ nonces: "challenge issued to"
+    users ||..o{ sessions: "opened by"
 ```
 
-Solid lines are foreign keys (the message children with `ON DELETE CASCADE`); the dotted line is a relation the
+Solid lines are foreign keys (the message children with `ON DELETE CASCADE`); the dotted lines are relations the
 store enforces in SQL without a constraint, because the two sides have different lifetimes.
 
 ## Tables by concern
@@ -114,6 +125,17 @@ store enforces in SQL without a constraint, because the two sides have different
 - `nonces`: challenge nonces with the user they were issued to and the issue time. *Submit auth response* deletes
   the row in the same statement it reads it (`DELETE ... RETURNING`), so a nonce is used exactly once whatever the
   outcome. Rows older than the challenge validity are swept every minute.
+- `sessions`: one row per session issued (5.5.1), under the nonce of its token, kept until the token's `expiresAt`.
+  *Logout* sets `ended_at`, and so does a CRL for every session of the users it removes, in the same transaction. A
+  token whose row is missing, ended or expired is refused (`401 sessionInvalid`); a user the directory no longer lists
+  is refused before that (`403 senderRevoked`). One statement checks every request with a token: it sets
+  `last_used_at` to now, or sets `ended_at` when the session went unused for longer than `T_idle`.
+- `users.fail_count`, `last_failed_at` and `cooldown_until`: the failed authentications of a user (5.5.2). Each
+  `401 authenticationFailed` adds one to `fail_count` when `last_failed_at` is within `T_fail`, and starts it at 1
+  otherwise; the failure that makes `N_fail` sets `cooldown_until` to now + `T_cooldown`. While it is in the future,
+  challenges and responses for the user are refused (`403 authCooldown`). As `T_cooldown` is at least `T_fail`, the
+  count starts again after a cooldown. A successful authentication sets `fail_count` to 0. Each failure is one update
+  of the user's row, so concurrent failures count each other.
 
 ### Messages (5.6, 5.7)
 
@@ -161,6 +183,7 @@ and blobs in one statement.
 | Table                     | Removed when                                                     |
 |---------------------------|------------------------------------------------------------------|
 | `nonces`                  | `issued_at` + 60 s has passed, or on first use                   |
+| `sessions`                | `expires_at` has passed                                          |
 | `messages` and children   | `submitted_at` + T_dup has passed; unreadable after TTL          |
 | `users`                   | never; `revoked_by` is set when a CRL revokes one of its serials |
 | `crls`, `revoked_serials` | never                                                            |
@@ -168,7 +191,7 @@ and blobs in one statement.
 
 Every read filters on TTL, so a message is never served after its TTL whether or not the sweep ran, and no blob can be
 uploaded into an expired message during the `T_dup` window. The sweep (`store::delete_expired`) is housekeeping: the
-server runs it every minute from a background task, deleting messages older than `T_dup` with their children and nonces
-past the challenge validity. A submit that meets a message row older than `T_dup` the sweep has not reached treats the
-id as free, deletes the row and stores the new message.
+server runs it every minute from a background task, deleting messages older than `T_dup` with their children, nonces
+past the challenge validity, and expired sessions. A submit that meets a message row older than `T_dup` the sweep has
+not reached treats the id as free, deletes the row and stores the new message.
 

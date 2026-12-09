@@ -127,6 +127,7 @@ pub fn router(state: SharedState) -> Router {
     Router::new()
         .route("/v1/auth/challenge", post(auth::get_challenge))
         .route("/v1/auth/response", post(auth::authenticate))
+        .route("/v1/auth/logout", post(auth::logout))
         .route("/v1/certificates/lookup", post(directory::lookup))
         .route("/v1/messages", post(messages::submit))
         .route("/v1/blobs/{blob_id}", put(messages::upload_blob))

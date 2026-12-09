@@ -51,6 +51,9 @@
         - [5.3.7 `PKIResponse` with the certificates](#537-pkiresponse-with-the-certificates)
     - [5.4 Revocation](#54-revocation)
     - [5.5 Authentication](#55-authentication)
+        - [5.5.1 Session end](#551-session-end)
+        - [5.5.2 Failed authentications](#552-failed-authentications)
+        - [5.5.3 Client lock and re-authentication](#553-client-lock-and-re-authentication)
     - [5.6 Message structure](#56-message-structure)
         - [5.6.1 OuterEnvelope](#561-outerenvelope)
         - [5.6.2 EnvelopedData](#562-envelopeddata)
@@ -74,6 +77,7 @@
     - [6.1 The server cannot verify who submitted a message](#61-the-server-cannot-verify-who-submitted-a-message)
     - [6.2 Decrypted content is parsed before its signature is verified](#62-decrypted-content-is-parsed-before-its-signature-is-verified)
     - [6.3 Certificate lifetimes are not reconciled with message and app lifetimes](#63-certificate-lifetimes-are-not-reconciled-with-message-and-app-lifetimes)
+    - [6.4 Anyone who knows a UserID can keep it in cooldown](#64-anyone-who-knows-a-userid-can-keep-it-in-cooldown)
 
 # 1. Requirements
 
@@ -116,6 +120,9 @@ All end-to-end operations use DSTU algorithms. The message envelope follows the 
 **R10.** "Certified token".
 We start with only DIAMOND 2000 tokens with a valid SSSCIP expert conclusion. The current conclusion (No. 04-702/VS1) is
 valid until 27.07.2027 and must be renewed or replaced before then.
+
+**R11.** "Audit".
+Every component records its security-relevant events to an audit log independent of it.
 
 # 2. Cryptography standards and protocols
 
@@ -268,6 +275,8 @@ organization, so it does not bind this system. Following these standards is our 
 - Keeping the directory exact, including removing revoked and expired certificates;
 - Authenticating every user before accepting a submission, issuing fresh nonces and session tokens, and refusing
   requests without a valid token ([5.5](#55-authentication));
+- Ending sessions at logout, expiry, inactivity and revocation, and putting a `UserID` in cooldown after repeated
+  failed authentications ([5.5.1](#551-session-end), [5.5.2](#552-failed-authentications));
 - Rejecting a second submission of a `messageId` within `T_dup` ([5.7](#57-sending-protocol));
 - Rejecting a submission whose recipient key entries do not match `recipients` ([5.7](#57-sending-protocol));
 - Accepting one enrolment per registered, unexpired invitation and relaying its CMC requests and responses between the
@@ -1648,16 +1657,60 @@ where `mac = Kupyna-256-KMAC(K_session, DER(body))`, the keyed mode of DSTU 7564
 
 The server MAY rotate `K_session`, then a token under a retired key is simply invalid. The client treats the token as
 opaque, adds it to every request ([5.7](#57-sending-protocol), [5.8](#58-receiving-protocol)) over any TLS connection to
-the pinned server([5.12.4](#5124-fixed-field-values)), keeps it in memory only, and discards it at exit.
+the pinned server([5.12.4](#5124-fixed-field-values)), keeps it in memory only, and ends the session
+([5.5.1](#551-session-end)) and discards the token at exit.
 
-On every request the server verifies the token without any stored session state: `mac` under `K_session` (constant-time
-comparison), `context`, `expiresAt > now`, and that `Cert_sig` for `userId` is not revoked
-([4.6](#46-certificate-management)), which refuses the tokens of a revoked user without a revocation list
-([5.4](#54-revocation)). A request that fails any of these MUST be refused and the client re-authenticates.
+The server keeps a record of every session it issued, identified by the token's `nonce`, with the time it was last used,
+until its `expiresAt`. On every request the server verifies: `mac` under `K_session` (constant-time comparison),
+`context`, `expiresAt > now`, that the session has not ended ([5.5.1](#551-session-end)), and that `Cert_sig` for
+`userId` is not revoked ([4.6](#46-certificate-management)), which refuses the tokens of a revoked user without a
+revocation list ([5.4](#54-revocation)). A request that fails any of these MUST be refused, and the client
+re-authenticates ([5.5.3](#553-client-lock-and-re-authentication)).
 
 The token is bearer material protected in transit by the pinned TLS connection. The
-`T_session` ([5.12.1](#5121-sizes-and-times)) bounds the damage from a token leaked on a compromised device, since a
-token cannot be revoked before it expires.
+`T_session` ([5.12.1](#5121-sizes-and-times)) bounds the damage from a token leaked on a compromised device that never
+ended its session.
+
+### 5.5.1 Session end
+
+A session ends at the first of:
+
+- **Logout:** the client ends its session by notifying the server about it. The server refuses the token
+  from then on.
+- **Expiry:** at `expiresAt` the server ends the session itself.
+- **Inactivity:** a session unused for longer than `T_idle` ([5.12.1](#5121-sizes-and-times)) ends. The server records
+  this session as ended.
+- **Revocation:** a CRL that removes the user ends all sessions of that user ([5.4](#54-revocation)).
+
+### 5.5.2 Failed authentications
+
+After `N_fail` failed authentications of one `UserID`, each within `T_fail` of the one before, with no success between
+them, the server puts that `UserID` in cooldown for `T_cooldown` ([5.12.1](#5121-sizes-and-times)):
+
+- During the cooldown, the server refuses to issue a challenge for the `UserID` and refuses its signed responses;
+- The cooldown ends by itself after `T_cooldown`, and the count starts again. A successful authentication resets the
+  count;
+- Sessions opened before the cooldown are not ended, since the failures may come from someone else.
+
+### 5.5.3 Client lock and re-authentication
+
+If the user do nothing for `T_idle` ([5.12.1](#5121-sizes-and-times)) in client app, the client locks the application,
+assuming it:
+
+- hides message content,
+- ends the session ([5.5.1](#551-session-end)),
+- discards the session token
+
+The client asks for the PIN before the user can continue. The client also offers an explicit Lock action that does the
+same at any time.
+
+The client authenticates again with a new challenge ([5.5](#55-authentication)), only after the user enters the PIN,
+and when:
+
+- The client locked after `T_idle` without user input, or by the Lock action;
+- The hardware token was removed. The client also discards the session token and hides message content;
+- The server answered `401 sessionInvalid`;
+- The session token expired (`expiresAt`).
 
 ## 5.6 Message structure
 
@@ -2315,7 +2368,11 @@ REJECTED ([5.8.1](#581-verification-order)), the recipient is not sent to, or th
 |-----------------------------------------|-------------------------|
 | TTL (used in the `date` check)          | 24 h                    |
 | Challenge validity                      | 60 s                    |
-| `T_session` (session token lifetime)    | TBD                     |
+| `T_session` (session token lifetime)    | 12 h (default)          |
+| `T_idle` (inactivity limit)             | 15 min                  |
+| `N_fail` (failed authentications)       | 5                       |
+| `T_fail` (gap between counted failures) | 15 min                  |
+| `T_cooldown` (cooldown of a `UserID`)   | 15 min                  |
 | `K_session` (token MAC key)             | 32 B, server DRBG       |
 | `SessionTokenBody.nonce`                | 16 B random             |
 | `SessionToken.mac`                      | 32 B (Kupyna-256-KMAC)  |
@@ -2530,3 +2587,10 @@ and the server's TLS certificate are held by every client in advance, so replaci
 one to every client. Renewal of user
 certificates, rotation of `CA_root` and of the TLS certificate, and the maximum lifetime of a key pair are not defined
 in this document and are left to the implementation.
+
+## 6.4 Anyone who knows a UserID can keep it in cooldown
+
+A challenge is issued for any `UserID` without a session ([5.5](#55-authentication)), so anyone who knows a `UserID` can
+send `N_fail` bad responses and put it in cooldown for `T_cooldown` ([5.5.2](#552-failed-authentications)), and repeat
+that to keep the user out. The limit per client IP address of the server API slows this down but does not stop it from
+many addresses.

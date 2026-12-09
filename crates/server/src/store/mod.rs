@@ -12,7 +12,7 @@ mod enrolments;
 mod types;
 
 use der::{Decode, Encode};
-use protocol::auth::CHALLENGE_VALIDITY_SECS;
+use protocol::auth::{CHALLENGE_VALIDITY_SECS, N_FAIL, T_COOLDOWN_SECS, T_FAIL_SECS, T_IDLE_SECS};
 use protocol::keys::{BlobId, MessageId, UserId};
 use protocol::pki::cert::Certificate;
 use protocol::time::{UnixSeconds, TTL_SECS};
@@ -52,7 +52,7 @@ impl Store {
 }
 
 /// Deletes what has expired at `now`: messages kept for `T_dup`, with their recipients and blobs,
-/// and nonces past the challenge validity.
+/// nonces past the challenge validity, and expired sessions.
 pub async fn delete_expired(db: &PgPool, now: UnixSeconds) -> StoreResult<()> {
     // compared with a constant, so the indexes on the times serve the scans
     sqlx::query("DELETE FROM messages WHERE submitted_at <= $1")
@@ -61,6 +61,10 @@ pub async fn delete_expired(db: &PgPool, now: UnixSeconds) -> StoreResult<()> {
         .await?;
     sqlx::query("DELETE FROM nonces WHERE issued_at <= $1")
         .bind(to_db(now.saturating_sub(CHALLENGE_VALIDITY_SECS)))
+        .execute(db)
+        .await?;
+    sqlx::query("DELETE FROM sessions WHERE expires_at <= $1")
+        .bind(to_db(now))
         .execute(db)
         .await?;
     Ok(())
@@ -305,6 +309,131 @@ pub async fn take_nonce(
     row.as_ref()
         .map(|r| Ok((get_id(r, "user_id")?, get_u64(r, "issued_at")?)))
         .transpose()
+}
+
+/// Opens a session (5.5.1) under the token's nonce at `now`, until `expires_at`.
+pub async fn insert_session(
+    db: impl PgExecutor<'_>,
+    nonce: &[u8],
+    user: &UserId,
+    now: UnixSeconds,
+    expires_at: UnixSeconds,
+) -> StoreResult<()> {
+    sqlx::query(
+        "INSERT INTO sessions (nonce, user_id, expires_at, last_used_at) VALUES ($1, $2, $3, $4)",
+    )
+    .bind(nonce)
+    .bind(user.as_slice())
+    .bind(to_db(expires_at))
+    .bind(to_db(now))
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// The storage checks of a session token (transport rule 5) in one statement: whether `user` is
+/// listed at `now`, and whether the session under `nonce` is the user's, not ended and not expired,
+/// and not unused for longer than `T_idle`. An open session is used at `now`; one unused for longer
+/// ends at `now`.
+pub async fn check_session(
+    db: impl PgExecutor<'_>,
+    nonce: &[u8],
+    user: &UserId,
+    now: UnixSeconds,
+) -> StoreResult<(bool, bool)> {
+    Ok(sqlx::query_as(&format!(
+        "WITH s AS (UPDATE sessions SET \
+           last_used_at = CASE WHEN last_used_at >= $4 THEN $2 ELSE last_used_at END, \
+           ended_at = CASE WHEN last_used_at >= $4 THEN NULL ELSE $2 END \
+           WHERE nonce = $3 AND user_id = $1 AND ended_at IS NULL AND expires_at > $2 \
+           RETURNING ended_at IS NULL AS open) \
+         SELECT EXISTS (SELECT 1 FROM users WHERE user_id = $1 AND {LISTED}), \
+           COALESCE((SELECT open FROM s), FALSE)"
+    ))
+    .bind(user.as_slice())
+    .bind(to_db(now))
+    .bind(nonce)
+    .bind(to_db(now.saturating_sub(T_IDLE_SECS)))
+    .fetch_one(db)
+    .await?)
+}
+
+/// Ends the session under `nonce` at `now` (*Logout*).
+pub async fn end_session(
+    db: impl PgExecutor<'_>,
+    nonce: &[u8],
+    now: UnixSeconds,
+) -> StoreResult<()> {
+    sqlx::query("UPDATE sessions SET ended_at = $2 WHERE nonce = $1 AND ended_at IS NULL")
+        .bind(nonce)
+        .bind(to_db(now))
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+/// Ends every open session of `users` at `now` (a CRL removed them, 5.5.1).
+pub async fn end_sessions_of(
+    db: impl PgExecutor<'_>,
+    users: &[UserId],
+    now: UnixSeconds,
+) -> StoreResult<()> {
+    let ids: Vec<&[u8]> = users.iter().map(|u| u.as_slice()).collect();
+    sqlx::query("UPDATE sessions SET ended_at = $2 WHERE user_id = ANY($1) AND ended_at IS NULL")
+        .bind(&ids)
+        .bind(to_db(now))
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+/// Whether `user` is in cooldown at `now` (5.5.2).
+pub async fn in_cooldown(
+    db: impl PgExecutor<'_>,
+    user: &UserId,
+    now: UnixSeconds,
+) -> StoreResult<bool> {
+    let row = sqlx::query("SELECT 1 FROM users WHERE user_id = $1 AND cooldown_until > $2")
+        .bind(user.as_slice())
+        .bind(to_db(now))
+        .fetch_optional(db)
+        .await?;
+    Ok(row.is_some())
+}
+
+/// Records a failed authentication of `user` at `now`, and puts the user in cooldown until now +
+/// `T_cooldown` when it makes `N_fail`, each within `T_fail` of the one before (5.5.2); as
+/// `T_cooldown` >= `T_fail`, the count starts again after a cooldown. One update of the user's row:
+/// a concurrent one waits for it and then counts it.
+pub async fn record_failure(
+    db: impl PgExecutor<'_>,
+    user: &UserId,
+    now: UnixSeconds,
+) -> StoreResult<()> {
+    // the count with this failure: one more if the last came within T_fail
+    const COUNT: &str = "CASE WHEN last_failed_at > $3 THEN fail_count + 1 ELSE 1 END";
+    sqlx::query(&format!(
+        "UPDATE users SET fail_count = {COUNT}, last_failed_at = $2, \
+         cooldown_until = CASE WHEN {COUNT} >= $5 THEN $4 ELSE cooldown_until END \
+         WHERE user_id = $1"
+    ))
+    .bind(user.as_slice())
+    .bind(to_db(now))
+    .bind(to_db(now.saturating_sub(T_FAIL_SECS)))
+    .bind(to_db(now.saturating_add(T_COOLDOWN_SECS)))
+    .bind(i64::from(N_FAIL))
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// A successful authentication of `user` resets the count (5.5.2).
+pub async fn clear_failures(db: impl PgExecutor<'_>, user: &UserId) -> StoreResult<()> {
+    sqlx::query("UPDATE users SET fail_count = 0 WHERE user_id = $1")
+        .bind(user.as_slice())
+        .execute(db)
+        .await?;
+    Ok(())
 }
 
 // ---- messages (5.6, 5.7)

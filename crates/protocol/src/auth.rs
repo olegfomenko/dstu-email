@@ -18,6 +18,16 @@ pub const SESSION_CONTEXT: &str = "MAIL-SESSION-v1";
 pub const TLS_EXPORTER_LABEL: &str = "EXPORTER-Channel-Binding";
 /// Challenge validity (5.12.1).
 pub const CHALLENGE_VALIDITY_SECS: u64 = 60;
+/// `N_fail`, `T_fail` and `T_cooldown` of 5.12.1: this many failed authentications of one `UserID`,
+/// each within `T_fail` of the one before, put it in cooldown for `T_cooldown` (5.5.2).
+pub const N_FAIL: u32 = 5;
+pub const T_FAIL_SECS: u64 = 15 * 60;
+pub const T_COOLDOWN_SECS: u64 = 15 * 60;
+/// `T_idle` of 5.12.1: a session unused for longer ends (5.5.1).
+pub const T_IDLE_SECS: u64 = 15 * 60;
+// a failure after a cooldown is then more than T_fail after the one that started it, so the count
+// starts again (5.5.2) with no rule of its own
+const _: () = assert!(T_COOLDOWN_SECS >= T_FAIL_SECS);
 
 /// The signed text of the two-pass authentication (5.5).
 #[derive(Clone, Debug, Eq, PartialEq, Sequence)]
@@ -91,8 +101,9 @@ impl SessionToken {
         })
     }
 
-    /// The server's stateless check (5.5): `mac` in constant time, `context`, `expiresAt > now`.
-    /// Returns the user. Revocation of the user is the directory's check.
+    /// The token's own check (5.5): `mac` in constant time, `context`, `expiresAt > now`. Returns
+    /// the user. That the session has not ended (5.5.1) and the user is listed are the server's
+    /// checks.
     pub fn verify(&self, k_session: &[u8; 32], now: u64) -> Result<UserId> {
         let expected = hash::kmac256(k_session, &self.body.to_der()?)?;
         let got: [u8; 32] = fixed(&self.mac, "SessionToken.mac length")?;

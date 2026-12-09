@@ -6,16 +6,21 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import java.io.File
 import java.time.Instant
+import kotlin.concurrent.thread
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import ua.messenger.protocol.EnrolmentState
 
-/** Outlives the windows, for closing an identity after its window. */
-private val CLOSING = CoroutineScope(Dispatchers.IO)
+/** Name of the threads that close identities and end sessions; the desktop app waits for them. */
+const val CLOSING_THREAD = "closing"
+
+/** Why an identity locked when the server ended its session (5.5.3). */
+private const val ENDED = "The server ended the session."
 
 /** What a failure says to the user. */
 private val Throwable.text get() = message ?: toString()
@@ -24,6 +29,15 @@ private fun epochNow() = Instant.now().epochSecond
 
 /** An enrolment that ended without certificates: the person's name, and the CA's reason, if any. */
 class Ended(val displayName: String, val reason: String?)
+
+/**
+ * An identity locked until its passphrase or PIN is entered again (5.5.3): its folder and name,
+ * and why.
+ */
+class Locked(val dir: File, val name: String, val why: String)
+
+/** `T_idle` (5.12.1): the open identity locks after this long without user input. */
+private const val IDLE_MS = 15 * 60 * 1000L
 
 /** The message being written; kept while the user moves between tabs. */
 class Draft {
@@ -60,8 +74,8 @@ class UserModel(private val scope: CoroutineScope) {
         private set
     var syncing: Boolean by mutableStateOf(false)
         private set
-    /** A token identity closed because its token was pulled out, until the user dismisses it. */
-    var tokenRemoved: Boolean by mutableStateOf(false)
+    /** The identity locked last, until it opens again or the user turns to another (5.5.3). */
+    var locked: Locked? by mutableStateOf(null)
     /** The open identity whose enrolment runs, where it stood at the last check, and when. */
     var enrolment: Enrolment? by mutableStateOf(null)
         private set
@@ -87,6 +101,8 @@ class UserModel(private val scope: CoroutineScope) {
     /** One call into a service at a time; the service is not thread-safe. */
     private val calls = Mutex()
     private var lastSyncError: String? = null
+    /** When the user last gave input, in epoch milliseconds. */
+    private var lastInput = System.currentTimeMillis()
 
     /** Runs `block` off the UI thread under [busy]; `onDone` runs on it when the block succeeds. */
     private fun work(what: String, onDone: () -> Unit = {}, block: suspend () -> String?) {
@@ -96,6 +112,8 @@ class UserModel(private val scope: CoroutineScope) {
             try {
                 message = calls.withLock { withContext(Dispatchers.IO) { block() } }
                 onDone()
+            } catch (e: SessionEnded) {
+                lock(ENDED)
             } catch (e: Exception) {
                 message = "$what failed: ${e.text}"
             } finally {
@@ -120,8 +138,15 @@ class UserModel(private val scope: CoroutineScope) {
         }
     }
 
-    /** The identity in `dir`, opened with its passphrase or token PIN; a pending one shows that. */
-    fun open(dir: File, secret: String) = work("Open") {
+    /**
+     * The identity in `dir`, opened with its passphrase or token PIN; a pending one shows that. A
+     * draft stays only for the identity it was written in.
+     */
+    fun open(dir: File, secret: String) = work("Open", onDone = {
+        if (locked?.dir != dir) draft.clear()
+        locked = null
+        touched()
+    }) {
         if (isPending(dir)) {
             val e = Enrolment.open(dir, secret)
             withContext(Dispatchers.Main) { enrolment = e }
@@ -205,8 +230,8 @@ class UserModel(private val scope: CoroutineScope) {
     }
 
     /**
-     * Closes a token identity whose token was pulled out: no slot holds a token, or the library
-     * says it is gone. Any other failure of the check leaves the identity open.
+     * Locks a token identity whose token was pulled out: no slot holds a token, or the library says
+     * it is gone. Any other failure of the check leaves the identity open.
      */
     fun checkToken() {
         val s = service
@@ -218,10 +243,7 @@ class UserModel(private val scope: CoroutineScope) {
             }
             val text = check.exceptionOrNull()?.message ?: ""
             val gone = check.getOrNull() == false || "not present" in text || "was removed" in text
-            if (gone && service === s && enrolment === e && !busy) {
-                close()
-                tokenRemoved = true
-            }
+            if (gone && service === s && enrolment === e) lock("The token was removed.")
         }
     }
 
@@ -237,39 +259,70 @@ class UserModel(private val scope: CoroutineScope) {
 
     /**
      * The window is gone, and with it [scope]: the identity closes, releasing its key store, once
-     * the call in flight, if any, has finished.
+     * the call in flight, if any, has finished; read after it, as it may have opened one.
      */
     fun dispose() {
-        CLOSING.launch {
-            calls.withLock {
-                service?.close()
-                service = null
-                enrolment?.close()
-                enrolment = null
-            }
-        }
+        closing { service?.close() }
+        closing { enrolment?.close() }
+    }
+
+    /**
+     * Runs `close` after the call in flight, if any, on a thread of its own, which the window's
+     * [scope] cannot cancel and the desktop app waits for. A failure to close is not the user's.
+     */
+    private fun closing(close: () -> Unit) {
+        thread(name = CLOSING_THREAD) { runBlocking { calls.withLock { runCatching(close) } } }
     }
 
     /** Closes the identity once no action runs; a mail check in flight finishes first. */
     fun close() {
         if (busy) return
+        draft.clear()
+        release()
+    }
+
+    /**
+     * Locks the open identity (5.5.3): its content goes from the screen at once, and it closes,
+     * which ends its session; only its passphrase or PIN opens it again. The draft stays.
+     */
+    fun lock(why: String = "Locked.") {
+        val dir = service?.dir ?: enrolment?.dir ?: return
+        val name = service?.displayName ?: enrolment?.pending?.displayName ?: dir.name
+        val secret = if ((service?.token ?: enrolment?.token) != null) "PIN" else "passphrase"
+        release()
+        locked = Locked(dir, name, "$why Enter the $secret to continue.")
+    }
+
+    /** User input: the lock after `T_idle` counts from now. */
+    fun touched() {
+        lastInput = System.currentTimeMillis()
+    }
+
+    /** Locks the open identity after `T_idle` without user input (5.5.3). */
+    fun checkIdle() {
+        if (service != null && System.currentTimeMillis() - lastInput > IDLE_MS) {
+            lock("Locked after ${IDLE_MS / 60_000} minutes without use.")
+        }
+    }
+
+    /** Hides the open identity or enrolment and closes it after the call in flight. */
+    private fun release() {
         enrolment?.let { e ->
             enrolment = null
             enrolState = null
             enrolCheckedAt = null
             enrolSaved = null
             message = null
-            scope.launch { calls.withLock { withContext(Dispatchers.IO) { e.close() } } }
+            closing { e.close() }
         }
         val s = service ?: return
         service = null
         messages.clear()
         contacts.clear()
-        draft.clear()
         message = null
         lastSyncError = null
         checkedAt = null
-        scope.launch { calls.withLock { withContext(Dispatchers.IO) { s.close() } } }
+        closing { s.close() }
     }
 
     /** Lists and opens new messages in the background; quiet unless something changed. */
@@ -297,6 +350,8 @@ class UserModel(private val scope: CoroutineScope) {
                     "more mail is waiting".takeIf { r.more },
                 ).joinToString("; ")
                 if (text.isNotEmpty() && service === s) message = text
+            } catch (e: SessionEnded) {
+                if (service === s) lock(ENDED)
             } catch (e: Exception) {
                 // a server that stays down is reported once, not every 30 seconds
                 val text = "Checking mail failed: ${e.text}"
