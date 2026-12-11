@@ -304,6 +304,15 @@ class CaModel(private val scope: CoroutineScope) {
         "CRL applied; ${removed.size} user(s) removed from the directory"
     }
 
+    /**
+     * `text` into `file`, replacing it if the user chose so in the save dialog: the users' CSV for
+     * the quarterly review (4.6).
+     */
+    fun saveCsv(file: File, text: String) = work("Export") {
+        file.writeText(text)
+        "Users written to ${file.absolutePath}"
+    }
+
     fun saveCrl(file: File) = work("CRL save") {
         require(!file.exists()) { "${file.absolutePath} exists; choose another name" }
         file.writeBytes(lastCrl ?: error("no CRL to save"))

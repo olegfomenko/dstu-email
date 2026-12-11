@@ -112,7 +112,8 @@ after the same period by default. Messages cannot be deleted from the server ear
 
 **R8.** "Key loss is not handled".
 A lost, broken, or locked token means the user loses access to their mailbox. Administrators revoke the old key and
-invite the user again, who enrols a new token as a new identity.
+invite the user again, who enrols a new token as a new identity. An identity disabled for inactivity
+([4.6](#46-certificate-management)) is handled the same way.
 
 **R9.** "Ukrainian national cryptography".
 All end-to-end operations use DSTU algorithms. The message envelope follows the UA RFC 5652 profile.
@@ -272,7 +273,8 @@ organization, so it does not bind this system. Following these standards is our 
 
 - Availability of the mailbox and the directory;
 - Storing and deleting (after the TTL) messages together with their attachments ([5.7](#57-sending-protocol));
-- Keeping the directory exact, including removing revoked and expired certificates;
+- Keeping the directory exact, including removing revoked and expired certificates and disabling users inactive for
+  longer than `T_inactive` ([4.6](#46-certificate-management));
 - Authenticating every user before accepting a submission, issuing fresh nonces and session tokens, and refusing
   requests without a valid token ([5.5](#55-authentication));
 - Ending sessions at logout, expiry, inactivity and revocation, and putting a `UserID` in cooldown after repeated
@@ -399,6 +401,16 @@ revocation is removal of the certificate from the server by sending a signed CRL
 ([5.4](#54-revocation)). Only the CA can revoke certificates. The server is trusted to store a valid set of
 certificates. Clients take certificates and their presence from the directory over the authenticated session
 ([5.5](#55-authentication)).
+
+The server records when each user last authenticated ([5.5](#55-authentication)); the listing of the pair counts as the
+first authentication. A user who has not authenticated for longer than `T_inactive` ([5.12.1](#5121-sizes-and-times))
+becomes disabled: the directory no longer returns the pair, the user is not a valid recipient, and the server refuses
+the user's challenges and session tokens. A disabled identity is never enabled again and the CA revokes the old pair
+([5.4](#54-revocation)). As after key loss, the user enrols again through the CA and receives a new identity and
+`UserID`.
+
+The CA operator reviews the list of issued users every quarter and revokes the users who no longer need access
+([5.4](#54-revocation)).
 
 An expired certificate is not valid: the directory does not return it, the sender does not encrypt to it, and a message
 whose `Cert_sig` is expired at the time of the check fails check 5 ([5.8.1](#581-verification-order)). The same holds
@@ -1625,8 +1637,9 @@ AuthTBS ::= SEQUENCE {
 The server verifies:
 
 1. The nonce was issued by it, is unused, and `now − issuedAt ≤ 60 s` ([5.12.1](#5121-sizes-and-times)).
-2. `Cert_sig` for `UserID` is not revoked ([4.6](#46-certificate-management)) and passes path validation to the
-   pinned CA ([4.5](#45-ca)), conforming to the profile ([4.2](#42-certificate-profile)).
+2. `Cert_sig` for `UserID` is not revoked, the user is not disabled for inactivity
+   ([4.6](#46-certificate-management)), and `Cert_sig` passes path validation to the pinned CA ([4.5](#45-ca)),
+   conforming to the profile ([4.2](#42-certificate-profile)).
 3. The signature is valid over `AuthTBS`, rebuilt with the server's own `serverId`, `nonce`, and `cb`. The
    `signature` is the 64-byte signature of [5.12.6](#5126-byte-layouts).
 
@@ -1663,9 +1676,9 @@ the pinned server([5.12.4](#5124-fixed-field-values)), keeps it in memory only, 
 The server keeps a record of every session it issued, identified by the token's `nonce`, with the time it was last used,
 until its `expiresAt`. On every request the server verifies: `mac` under `K_session` (constant-time comparison),
 `context`, `expiresAt > now`, that the session has not ended ([5.5.1](#551-session-end)), and that `Cert_sig` for
-`userId` is not revoked ([4.6](#46-certificate-management)), which refuses the tokens of a revoked user without a
-revocation list ([5.4](#54-revocation)). A request that fails any of these MUST be refused, and the client
-re-authenticates ([5.5.3](#553-client-lock-and-re-authentication)).
+`userId` is not revoked and the user is not disabled for inactivity ([4.6](#46-certificate-management)), which refuses
+the tokens of a revoked user without a revocation list ([5.4](#54-revocation)). A request that fails any of these MUST
+be refused, and the client re-authenticates ([5.5.3](#553-client-lock-and-re-authentication)).
 
 The token is bearer material protected in transit by the pinned TLS connection. The
 `T_session` ([5.12.1](#5121-sizes-and-times)) bounds the damage from a token leaked on a compromised device that never
@@ -2369,7 +2382,8 @@ REJECTED ([5.8.1](#581-verification-order)), the recipient is not sent to, or th
 | TTL (used in the `date` check)          | 24 h                    |
 | Challenge validity                      | 60 s                    |
 | `T_session` (session token lifetime)    | 12 h (default)          |
-| `T_idle` (inactivity limit)             | 15 min                  |
+| `T_idle` (session idle limit)           | 15 min                  |
+| `T_inactive` (user inactivity limit)    | 90 days                 |
 | `N_fail` (failed authentications)       | 5                       |
 | `T_fail` (gap between counted failures) | 15 min                  |
 | `T_cooldown` (cooldown of a `UserID`)   | 15 min                  |

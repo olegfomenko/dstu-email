@@ -76,4 +76,15 @@ class CaServiceTest {
         assertFailsWith<IllegalArgumentException> { CaService.create(File(root, "bad"), CA_PASSPHRASE, "Bad", "/CN=x", 365) }
         assertTrue(CaService.isNew(File(root, "bad")), "a failed create leaves no CA files")
     }
+
+    @Test
+    fun usersExportAsQuotedCsvWithFormulasDefused() {
+        // 2100-01-01 12:00 UTC; dates are written in UTC
+        val user = IssuedUser("abc", "=HYPERLINK(\"x\")", "01", "02", 4_102_488_000)
+        assertEquals(
+            "\"Name\",\"UserID\",\"Valid until\",\"Status\"\r\n" +
+                "\"'=HYPERLINK(\"\"x\"\")\",\"abc\",\"2100-01-01\",\"Issued\"\r\n",
+            csv(listOf(user)),
+        )
+    }
 }

@@ -74,10 +74,10 @@ async fn storage(store: &Store) {
 
     // directory: the key decides a second insert; a row reads back listed
     assert_eq!(store::get_user_row(db, &alice.user_id).await.unwrap(), None);
-    assert!(store::insert_user(db, &alice.user_id, &alice_rec)
+    assert!(store::insert_user(db, &alice.user_id, &alice_rec, NOW)
         .await
         .unwrap());
-    assert!(!store::insert_user(db, &alice.user_id, &bob_rec)
+    assert!(!store::insert_user(db, &alice.user_id, &bob_rec, NOW)
         .await
         .unwrap());
     assert_eq!(
@@ -100,7 +100,18 @@ async fn storage(store: &Store) {
             .unwrap(),
         None
     );
-    assert!(store::insert_user(db, &bob.user_id, &bob_rec)
+    // nor once the user has not authenticated within T_inactive; a success moves that on
+    let quiet = NOW + protocol::auth::T_INACTIVE_SECS;
+    assert!(quiet < expired);
+    assert!(store::is_listed(db, &alice.user_id, quiet - 1)
+        .await
+        .unwrap());
+    assert!(!store::is_listed(db, &alice.user_id, quiet).await.unwrap());
+    store::record_success(db, &alice.user_id, quiet - 1)
+        .await
+        .unwrap();
+    assert!(store::is_listed(db, &alice.user_id, quiet).await.unwrap());
+    assert!(store::insert_user(db, &bob.user_id, &bob_rec, NOW)
         .await
         .unwrap());
 
@@ -274,7 +285,7 @@ async fn storage(store: &Store) {
             .unwrap()
             .revoked
     );
-    assert!(!store::insert_user(db, &bob.user_id, &bob_rec)
+    assert!(!store::insert_user(db, &bob.user_id, &bob_rec, NOW)
         .await
         .unwrap());
     assert!(
@@ -356,9 +367,11 @@ async fn sessions_and_cooldowns(store: &Store) {
     for id in [alice, carol] {
         sqlx::query(
             "INSERT INTO users (user_id, cert_sig, cert_enc, display_name, serial_sig, serial_enc, \
-             ski_enc) VALUES ($1, '', '', '', '', '', '')",
+             ski_enc, not_after, last_auth_at) \
+             VALUES ($1, '', '', '', '', '', '', 9223372036854775807, $2)",
         )
         .bind(id.as_slice())
+        .bind(NOW as i64)
         .execute(db)
         .await
         .unwrap();
@@ -395,7 +408,7 @@ async fn sessions_and_cooldowns(store: &Store) {
         store::record_failure(db, &alice, after).await.unwrap();
     }
     assert!(!store::in_cooldown(db, &alice, after).await.unwrap());
-    store::clear_failures(db, &alice).await.unwrap();
+    store::record_success(db, &alice, after).await.unwrap();
     store::record_failure(db, &alice, after).await.unwrap();
     assert!(!store::in_cooldown(db, &alice, after).await.unwrap());
 

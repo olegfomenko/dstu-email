@@ -47,6 +47,8 @@ pub enum ApiErrorReason {
     QuotaExceeded = 15,
     /// 403: the `UserID` is in cooldown after repeated failed authentications (5.5.2).
     AuthCooldown = 16,
+    /// 403: the user is disabled after `T_inactive` without authentication (4.6).
+    UserInactive = 17,
 }
 
 impl ApiErrorReason {
@@ -56,7 +58,7 @@ impl ApiErrorReason {
         match self {
             Rejected | Invalid => 400,
             SessionInvalid | ChallengeInvalid | AuthenticationFailed => 401,
-            SenderRevoked | NotRecipient | QuotaExceeded | AuthCooldown => 403,
+            SenderRevoked | NotRecipient | QuotaExceeded | AuthCooldown | UserInactive => 403,
             NotFound | RecipientUnknown | BlobUnknown => 404,
             Duplicate | CertificateRevoked | StaleCrl => 409,
             UnknownStatus => 503,

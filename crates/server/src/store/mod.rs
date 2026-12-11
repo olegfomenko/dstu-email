@@ -12,7 +12,9 @@ mod enrolments;
 mod types;
 
 use der::{Decode, Encode};
-use protocol::auth::{CHALLENGE_VALIDITY_SECS, N_FAIL, T_COOLDOWN_SECS, T_FAIL_SECS, T_IDLE_SECS};
+use protocol::auth::{
+    CHALLENGE_VALIDITY_SECS, N_FAIL, T_COOLDOWN_SECS, T_FAIL_SECS, T_IDLE_SECS, T_INACTIVE_SECS,
+};
 use protocol::keys::{BlobId, MessageId, UserId};
 use protocol::pki::cert::Certificate;
 use protocol::time::{UnixSeconds, TTL_SECS};
@@ -120,17 +122,21 @@ pub async fn get_user_row(db: impl PgExecutor<'_>, id: &UserId) -> StoreResult<O
         .transpose()
 }
 
-/// A listed user (4.6): not removed by a CRL and both certificates unexpired; binds `$2` now.
-const LISTED: &str = "revoked_by IS NULL AND not_after > $2";
+/// A listed user (4.6): not removed by a CRL, both certificates unexpired, and authenticated within
+/// `T_inactive`; binds `$2` now.
+fn listed() -> String {
+    format!("revoked_by IS NULL AND not_after > $2 AND last_auth_at + {T_INACTIVE_SECS} > $2")
+}
 
-/// The listed user at `now`; `None` when absent, removed by a CRL or expired (4.6).
+/// The listed user at `now`; `None` when absent, removed by a CRL, expired or inactive (4.6).
 pub async fn get_listed_user(
     db: impl PgExecutor<'_>,
     id: &UserId,
     now: UnixSeconds,
 ) -> StoreResult<Option<UserRecord>> {
     let row = sqlx::query(&format!(
-        "SELECT cert_sig, cert_enc, display_name FROM users WHERE user_id = $1 AND {LISTED}"
+        "SELECT cert_sig, cert_enc, display_name FROM users WHERE user_id = $1 AND {}",
+        listed()
     ))
     .bind(id.as_slice())
     .bind(to_db(now))
@@ -146,7 +152,8 @@ pub async fn is_listed(
     now: UnixSeconds,
 ) -> StoreResult<bool> {
     let row = sqlx::query(&format!(
-        "SELECT 1 FROM users WHERE user_id = $1 AND {LISTED}"
+        "SELECT 1 FROM users WHERE user_id = $1 AND {}",
+        listed()
     ))
     .bind(id.as_slice())
     .bind(to_db(now))
@@ -164,19 +171,22 @@ pub async fn is_serial_revoked(db: impl PgExecutor<'_>, serials: &[Vec<u8>]) -> 
     Ok(row.is_some())
 }
 
-/// Lists the user with the serials, `Cert_enc` SKI and earlier `notAfter` of the pair; `false`
-/// when a row for the id already exists.
+/// Lists the user at `now` with the serials, `Cert_enc` SKI and earlier `notAfter` of the pair; the
+/// listing counts as the user's first authentication (4.6). `false` when a row for the id already
+/// exists.
 pub async fn insert_user(
     db: impl PgExecutor<'_>,
     id: &UserId,
     record: &UserRecord,
+    now: UnixSeconds,
 ) -> StoreResult<bool> {
     let (sig, enc) = (&record.cert_sig, &record.cert_enc);
     let ski_enc = enc.ski().map_err(|e| StoreError(e.to_string()))?;
     let done = sqlx::query(
         "INSERT INTO users \
-         (user_id, cert_sig, cert_enc, display_name, serial_sig, serial_enc, ski_enc, not_after) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT DO NOTHING",
+         (user_id, cert_sig, cert_enc, display_name, serial_sig, serial_enc, ski_enc, not_after, \
+          last_auth_at) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) ON CONFLICT DO NOTHING",
     )
     .bind(id.as_slice())
     .bind(sig.to_der()?)
@@ -186,13 +196,14 @@ pub async fn insert_user(
     .bind(serial(enc))
     .bind(ski_enc.as_slice())
     .bind(to_db(sig.not_after().min(enc.not_after())))
+    .bind(to_db(now))
     .execute(db)
     .await?;
     Ok(done.rows_affected() == 1)
 }
 
-/// The `Cert_enc` SKI of every user among `ids` listed at `now`; a user that is absent, removed or
-/// expired has no row in the answer.
+/// The `Cert_enc` SKI of every user among `ids` listed at `now`; a user that is absent, removed,
+/// expired or inactive has no row in the answer.
 pub async fn get_enc_skis(
     db: impl PgExecutor<'_>,
     ids: &[UserId],
@@ -200,7 +211,8 @@ pub async fn get_enc_skis(
 ) -> StoreResult<Vec<(UserId, Vec<u8>)>> {
     let ids: Vec<&[u8]> = ids.iter().map(|id| id.as_slice()).collect();
     let rows = sqlx::query(&format!(
-        "SELECT user_id, ski_enc FROM users WHERE user_id = ANY($1) AND {LISTED}"
+        "SELECT user_id, ski_enc FROM users WHERE user_id = ANY($1) AND {}",
+        listed()
     ))
     .bind(&ids)
     .bind(to_db(now))
@@ -347,8 +359,9 @@ pub async fn check_session(
            ended_at = CASE WHEN last_used_at >= $4 THEN NULL ELSE $2 END \
            WHERE nonce = $3 AND user_id = $1 AND ended_at IS NULL AND expires_at > $2 \
            RETURNING ended_at IS NULL AS open) \
-         SELECT EXISTS (SELECT 1 FROM users WHERE user_id = $1 AND {LISTED}), \
-           COALESCE((SELECT open FROM s), FALSE)"
+         SELECT EXISTS (SELECT 1 FROM users WHERE user_id = $1 AND {}), \
+           COALESCE((SELECT open FROM s), FALSE)",
+        listed()
     ))
     .bind(user.as_slice())
     .bind(to_db(now))
@@ -427,10 +440,16 @@ pub async fn record_failure(
     Ok(())
 }
 
-/// A successful authentication of `user` resets the count (5.5.2).
-pub async fn clear_failures(db: impl PgExecutor<'_>, user: &UserId) -> StoreResult<()> {
-    sqlx::query("UPDATE users SET fail_count = 0 WHERE user_id = $1")
+/// A successful authentication of `user` at `now`: it resets the count (5.5.2) and is the user's
+/// last authentication (4.6).
+pub async fn record_success(
+    db: impl PgExecutor<'_>,
+    user: &UserId,
+    now: UnixSeconds,
+) -> StoreResult<()> {
+    sqlx::query("UPDATE users SET fail_count = 0, last_auth_at = $2 WHERE user_id = $1")
         .bind(user.as_slice())
+        .bind(to_db(now))
         .execute(db)
         .await?;
     Ok(())

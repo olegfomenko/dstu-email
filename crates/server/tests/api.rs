@@ -1263,6 +1263,47 @@ async fn revoked_users_lose_their_sessions_challenges_and_recipient_status() {
     assert!(r.found.is_empty());
 }
 
+#[tokio::test]
+async fn a_user_who_has_not_authenticated_for_t_inactive_is_disabled() {
+    use protocol::auth::T_INACTIVE_SECS;
+    let Some(mut app) = app().await else {
+        return;
+    };
+    let (mut alice, _) = app.signed_in("Alice").await;
+    let (bob, _) = app.signed_in("Bob").await;
+    let carol = app.register("Carol").await;
+    // Alice authenticates again just within T_inactive; Bob and Carol, listed but never back, don't
+    app.set_now(NOW + T_INACTIVE_SECS - 1);
+    let token_a = app.login(&mut alice).await;
+    app.set_now(NOW + T_INACTIVE_SECS);
+    app.challenge(&bob)
+        .await
+        .expect(403, ApiErrorReason::UserInactive);
+    app.challenge(&carol)
+        .await
+        .expect(403, ApiErrorReason::UserInactive);
+    let env = app.compose(&mut alice, &[&bob], &[]).envelope;
+    let e = app
+        .submit(&env, &token_a)
+        .await
+        .expect(404, ApiErrorReason::RecipientUnknown);
+    assert_eq!(e.user_ids[0].as_bytes(), bob.keys.user_id);
+    let r: LookupCertificatesResponse = app
+        .post(
+            "/v1/certificates/lookup",
+            &LookupCertificatesRequest::new(&[bob.keys.user_id]).unwrap(),
+            Some(&token_a),
+        )
+        .await
+        .ok();
+    assert!(r.found.is_empty());
+    // a revoked user is told so, inactive or not
+    revoke(&mut app, &[&bob], 1).await;
+    app.challenge(&bob)
+        .await
+        .expect(403, ApiErrorReason::SenderRevoked);
+}
+
 // ---- Enrolment (5.3) ----
 
 use protocol::cms::ContentInfo;

@@ -17,11 +17,11 @@ use uapkic::dstu4145::Signature;
 use super::curve;
 use crate::app::{AppState, SharedState};
 use crate::error::{Fail, Result};
-use crate::http::{der_ok, Anonymous, ChannelBinding, Der, Session};
+use crate::http::{der_ok, get_unlisted_reason, Anonymous, ChannelBinding, Der, Session};
 use crate::store;
 
 /// `POST /v1/auth/challenge`. Failures in order: `403 authCooldown` while `userId` is in cooldown,
-/// `403 senderRevoked` when `Cert_sig` of `userId` is not in the directory.
+/// then for a user the directory does not list `403 senderRevoked` or `403 userInactive`.
 pub async fn get_challenge(
     _: Anonymous,
     State(state): State<SharedState>,
@@ -33,7 +33,7 @@ pub async fn get_challenge(
         return Err(Fail::auth_cooldown());
     }
     if !store::is_listed(state.store.pool(), &user, now).await? {
-        return Err(Fail::sender_revoked());
+        return Err(get_unlisted_reason(&state, &user, now).await);
     }
     let nonce: [u8; 32] = drbg::random_array().map_err(Fail::fault)?;
     store::insert_nonce(state.store.pool(), &nonce, &user, now).await?;
@@ -41,9 +41,9 @@ pub async fn get_challenge(
 }
 
 /// `POST /v1/auth/response`. Failures in order: `401 challengeInvalid`, `403 authCooldown`,
-/// `403 senderRevoked`, `401 authenticationFailed`. The nonce is used up whatever the outcome.
-/// Every `authenticationFailed` counts toward the cooldown of the user; a success resets the count
-/// and opens a session.
+/// `403 senderRevoked` or `403 userInactive`, `401 authenticationFailed`. The nonce is used up
+/// whatever the outcome. Every `authenticationFailed` counts toward the cooldown of the user; a
+/// success resets the count, is the user's last authentication and opens a session.
 pub async fn authenticate(
     _: Anonymous,
     State(state): State<SharedState>,
@@ -62,9 +62,9 @@ pub async fn authenticate(
     if store::in_cooldown(state.store.pool(), &user, now).await? {
         return Err(Fail::auth_cooldown());
     }
-    let record = store::get_listed_user(state.store.pool(), &user, now)
-        .await?
-        .ok_or_else(Fail::sender_revoked)?;
+    let Some(record) = store::get_listed_user(state.store.pool(), &user, now).await? else {
+        return Err(get_unlisted_reason(&state, &user, now).await);
+    };
     let challenge = Challenge {
         server_id: state.server_id.clone(),
         nonce,
@@ -95,7 +95,7 @@ pub async fn authenticate(
         expires_at,
     )
     .await?;
-    store::clear_failures(state.store.pool(), &user).await?;
+    store::record_success(state.store.pool(), &user, now).await?;
     der_ok(&AuthenticateResponse::new(token, now).map_err(Fail::fault)?)
 }
 

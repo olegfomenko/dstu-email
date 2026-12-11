@@ -55,6 +55,9 @@ impl Fail {
     pub fn auth_cooldown() -> Fail {
         Fail::reason(ApiErrorReason::AuthCooldown)
     }
+    pub fn user_inactive() -> Fail {
+        Fail::reason(ApiErrorReason::UserInactive)
+    }
     pub fn unknown_status() -> Fail {
         Fail::reason(ApiErrorReason::UnknownStatus)
     }

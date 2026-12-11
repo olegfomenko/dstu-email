@@ -23,6 +23,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import java.time.Instant
+import java.time.LocalDate
 import ua.messenger.protocol.RevocationReason
 
 /** What the register knows of a user: revoked, expired, listed. */
@@ -40,6 +41,16 @@ private enum class Filter(val label: String) {
     fun shows(u: IssuedUser) = this == ALL || status(u).first == label
 }
 
+/** One CSV field, quoted; a leading = + - or @ is escaped so that a spreadsheet does not run it. */
+private fun csvField(s: String): String =
+    "\"" + (if (s.isNotEmpty() && s[0] in "=+-@") "'$s" else s).replace("\"", "\"\"") + "\""
+
+/** `users` as CSV, evidence of the quarterly review (4.6): name, UserID, valid until, status. */
+internal fun csv(users: List<IssuedUser>): String =
+    (listOf(listOf("Name", "UserID", "Valid until", "Status")) +
+        users.map { listOf(it.displayName, it.userId, date(it.notAfter), status(it).first) })
+        .joinToString("") { row -> row.joinToString(",", postfix = "\r\n", transform = ::csvField) }
+
 /** Whether `u` matches a search, by name or UserID, spaces ignored. */
 private fun matches(u: IssuedUser, search: String): Boolean {
     val query = search.filter { !it.isWhitespace() }.lowercase()
@@ -51,18 +62,22 @@ private fun matches(u: IssuedUser, search: String): Boolean {
 fun ColumnScope.UsersSection(model: CaModel, invite: () -> Unit, initToken: () -> Unit, revoke: (IssuedUser) -> Unit) {
     var search by remember { mutableStateOf("") }
     var filter by remember { mutableStateOf(Filter.ALL) }
+    val users = model.issued.filter { filter.shows(it) && matches(it, search) }
 
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("Users", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
         Primary("Invite a user", enabled = !model.busy, icon = Glyph.PLUS, onClick = invite)
         Secondary("Initialize a token", enabled = !model.busy, icon = Glyph.TOKEN, onClick = initToken)
+        // the users shown, as filtered and searched
+        Secondary("Export CSV", enabled = users.isNotEmpty() && !model.busy, icon = Glyph.SAVE) {
+            choose("Export users (CSV)", save = true, name = "users-${LocalDate.now()}.csv")?.let { model.saveCsv(it, csv(users)) }
+        }
     }
     Field("Search users", search, placeholder = "Search by name or UserID") { search = it }
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         Filter.entries.forEach { f -> FilterChip("${f.label} ${model.issued.count(f::shows)}", f == filter) { filter = f } }
     }
 
-    val users = model.issued.filter { filter.shows(it) && matches(it, search) }
     Panel(Modifier.fillMaxWidth().weight(1f)) {
         TableRow(vertical = 10.dp) {
             Box(Modifier.weight(1f)) { SectionLabel("Name") }

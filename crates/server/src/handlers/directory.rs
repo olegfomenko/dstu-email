@@ -60,7 +60,7 @@ pub async fn upload_certificates(
     if store::is_serial_revoked(&mut *tx, &serials).await? {
         return Err(Fail::certificate_revoked());
     }
-    if !store::insert_user(&mut *tx, &user_id, &record).await? {
+    if !store::insert_user(&mut *tx, &user_id, &record, state.now()).await? {
         let existing = store::get_user_row(&mut *tx, &user_id)
             .await?
             .ok_or_else(Fail::unknown_status)?;

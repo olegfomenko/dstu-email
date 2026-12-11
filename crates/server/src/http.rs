@@ -11,8 +11,9 @@ use http::{header, StatusCode};
 
 use protocol::auth::SessionToken;
 use protocol::keys::UserId;
+use protocol::time::UnixSeconds;
 
-use crate::app::SharedState;
+use crate::app::{AppState, SharedState};
 use crate::error::{Fail, Result};
 
 /// Reads a body of at most `max` bytes with the given media type; anything else is `400 rejected`.
@@ -54,10 +55,13 @@ where
 }
 
 /// The authenticated user of a request with a session token (rule 5), with the token's nonce that
-/// identifies the session: `mac`, `context` and `expiresAt` through `SessionToken::verify`, then
-/// `Cert_sig` still listed in the directory (`403 senderRevoked`, which also tells a user removed
-/// by a CRL why), then the session not ended by *Logout*, `T_idle` without use or a CRL
-/// (`401 sessionInvalid`). A request that passes uses the session.
+/// identifies the session. Checked in order:
+/// 1. `mac`, `context` and `expiresAt`, through `SessionToken::verify` (`401 sessionInvalid`);
+/// 2. the user still listed in the directory ([`get_unlisted_reason`] otherwise, which also tells a
+///    user removed by a CRL why);
+/// 3. the session not ended by *Logout*, `T_idle` without use or a CRL (`401 sessionInvalid`).
+///
+/// A request that passes uses the session.
 pub struct Session(pub UserId, pub Vec<u8>);
 
 impl FromRequestParts<SharedState> for Session {
@@ -78,13 +82,35 @@ impl FromRequestParts<SharedState> for Session {
         let (listed, open) =
             crate::store::check_session(state.store.pool(), &nonce, &user, now).await?;
         if !listed {
-            return Err(Fail::sender_revoked());
+            return Err(get_unlisted_reason(state, &user, now).await);
         }
         if !open {
             return Err(Fail::session_invalid());
         }
         Ok(Session(user, nonce))
     }
+}
+
+/// Why the directory does not list `user` at `now` (4.6), as the error to answer. A user is listed
+/// while not revoked, not expired and active, so the reason is found by checking the first two:
+/// - never listed, revoked or expired: `403 senderRevoked`;
+/// - otherwise, only inactivity keeps the user out: `403 userInactive`.
+pub async fn get_unlisted_reason(state: &AppState, user: &UserId, now: UnixSeconds) -> Fail {
+    let row = match crate::store::get_user_row(state.store.pool(), user).await {
+        Ok(row) => row,
+        Err(e) => return e.into(),
+    };
+    let Some(row) = row else {
+        return Fail::sender_revoked(); // never listed
+    };
+    if row.revoked {
+        return Fail::sender_revoked(); // removed by a CRL
+    }
+    let (sig, enc) = (&row.record.cert_sig, &row.record.cert_enc);
+    if sig.not_after().min(enc.not_after()) <= now {
+        return Fail::sender_revoked(); // a certificate of the pair has expired
+    }
+    Fail::user_inactive()
 }
 
 /// An operation without a session (transport rule 10): at most

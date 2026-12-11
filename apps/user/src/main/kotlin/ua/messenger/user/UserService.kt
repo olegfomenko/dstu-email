@@ -145,11 +145,16 @@ class UserService internal constructor(val dir: File, private val store: KeyStor
 
     /**
      * senderRevoked is the API's answer, on any call, for a user the directory does not list;
-     * authCooldown, to authentication after repeated failures (5.5.2).
+     * userInactive, for one disabled after 90 days without signing in (4.6); authCooldown, to
+     * authentication after repeated failures (5.5.2).
      */
     private fun explain(e: ServerException): Exception = when {
         e.status == 403 && e.reason == "SenderRevoked" -> IllegalStateException(
             "the server does not list this identity: its pair was not uploaded, or it was revoked or has expired",
+            e,
+        )
+        e.status == 403 && e.reason == "UserInactive" -> IllegalStateException(
+            "this identity was not used for 90 days and is disabled: ask your CA to enrol you again; you get a new UserID",
             e,
         )
         e.status == 403 && e.reason == "AuthCooldown" -> IllegalStateException(
