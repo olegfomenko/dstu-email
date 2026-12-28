@@ -101,6 +101,8 @@ class UserModel(private val scope: CoroutineScope) {
     /** One call into a service at a time; the service is not thread-safe. */
     private val calls = Mutex()
     private var lastSyncError: String? = null
+    /** The token was pulled out during an action: [tokenRemoved] runs once it ends. */
+    private var tokenPulled = false
     /** When the user last gave input, in epoch milliseconds. */
     private var lastInput = System.currentTimeMillis()
 
@@ -118,6 +120,10 @@ class UserModel(private val scope: CoroutineScope) {
                 message = "$what failed: ${e.text}"
             } finally {
                 busy = false
+                if (tokenPulled) {
+                    tokenPulled = false
+                    tokenRemoved()
+                }
             }
         }
     }
@@ -230,21 +236,16 @@ class UserModel(private val scope: CoroutineScope) {
     }
 
     /**
-     * Locks a token identity whose token was pulled out: no slot holds a token, or the library says
-     * it is gone. Any other failure of the check leaves the identity open.
+     * Locks a token identity, as Android reported its token pulled out. Its connection is closed by
+     * then, so the library is not asked: it may no longer answer at all. An action in flight may
+     * open an identity yet, so it locks once that action ends.
      */
-    fun checkToken() {
-        val s = service
-        val e = enrolment
-        if ((s?.token ?: e?.token) == null || busy) return
-        scope.launch {
-            val check = runCatching {
-                calls.withLock { withContext(Dispatchers.IO) { s?.tokenPresent() ?: e?.tokenPresent() ?: true } }
-            }
-            val text = check.exceptionOrNull()?.message ?: ""
-            val gone = check.getOrNull() == false || "not present" in text || "was removed" in text
-            if (gone && service === s && enrolment === e) lock("The token was removed.")
+    fun tokenRemoved() {
+        if (busy) {
+            tokenPulled = true
+            return
         }
+        if ((service?.token ?: enrolment?.token) != null) lock("The token was removed.")
     }
 
     /** Makes `s` the open identity; closed if that fails, as when the window went meanwhile. */

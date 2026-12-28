@@ -349,9 +349,6 @@ class UserService internal constructor(val dir: File, private val store: KeyStor
     fun attachmentFile(message: StoredMessage, attachment: StoredAttachment) =
         File(File(messagesDir, message.id), attachment.file)
 
-    /** Whether the token is still plugged in; only for a token identity. */
-    fun tokenPresent(): Boolean = store.tokenPresent()
-
     /**
      * Closes the key store at once and ends the session on the server (5.5.1) in the background,
      * so that an unreachable server holds nothing up; the desktop app, quitting, waits for it a

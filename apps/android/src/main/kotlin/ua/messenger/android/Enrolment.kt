@@ -234,9 +234,6 @@ class Enrolment private constructor(val dir: File, private val store: KeyStore, 
         removeIdentityFiles(dir)
     }
 
-    /** Whether the token is still plugged in; only for a token identity. */
-    fun tokenPresent(): Boolean = store.tokenPresent()
-
     override fun close() {
         if (handedOver) return
         handedOver = true

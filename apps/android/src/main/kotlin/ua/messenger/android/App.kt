@@ -113,7 +113,7 @@ fun App() {
     val model = remember { UserModel(scope) }
     val context = LocalContext.current
     DisposableEffect(model) {
-        Usb.onDetached = { model.checkToken() }
+        Usb.onDetached = { model.tokenRemoved() }
         onDispose { model.dispose() }
     }
     var start by remember { mutableStateOf<Start>(Start.Choose) }

@@ -10,6 +10,7 @@ import android.hardware.usb.UsbDeviceConnection
 import android.hardware.usb.UsbManager
 import android.system.Os
 import androidx.core.content.ContextCompat
+import androidx.core.content.IntentCompat
 import java.io.File
 
 /** The token's PKCS #11 library, shipped with the app's native libraries; set at start. */
@@ -46,10 +47,13 @@ object Usb {
     private lateinit var context: Context
     private var connection: UsbDeviceConnection? = null
 
-    /** What runs when a token is pulled out: the open identity checks it is still there. */
+    /** What runs when the token is pulled out: an open token identity locks. */
     var onDetached: () -> Unit = {}
 
-    /** Called once at start: the token library's path, and the watch for a token pulled out. */
+    /**
+     * Called once at start: the token library's path, and the watch for the token pulled out. Other
+     * USB devices coming and going leave the token's connection alone.
+     */
     fun init(app: Context) {
         if (::context.isInitialized) return
         context = app.applicationContext
@@ -57,7 +61,8 @@ object Usb {
         SISP11 = File(context.applicationInfo.nativeLibraryDir, "libsisp11.so").path
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(c: Context, intent: Intent) {
-                if (intent.action == UsbManager.ACTION_USB_DEVICE_DETACHED) {
+                val device = IntentCompat.getParcelableExtra(intent, UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
+                if (intent.action == UsbManager.ACTION_USB_DEVICE_DETACHED && device?.vendorId == VENDOR) {
                     synchronized(TOKEN_LOCK) { close() }
                     onDetached()
                 }
