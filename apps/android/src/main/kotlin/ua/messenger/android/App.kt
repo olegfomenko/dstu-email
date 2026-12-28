@@ -348,9 +348,10 @@ fun TokenPanel(model: UserModel): TokenInfo? {
             delay(1_000)
         }
     }
-    // read again after each attempt, for the PIN warnings
+    // read again after each attempt, for the PIN warnings; never once an identity or enrolment
+    // holds the token, as this screen leaves: reading it replaces the connection that one uses
     LaunchedEffect(plugged, allowed, model.busy) {
-        if (plugged && allowed && !model.busy) {
+        if (plugged && allowed && !model.busy && model.service == null && model.enrolment == null) {
             info = runCatching {
                 withContext(Dispatchers.IO) {
                     synchronized(TOKEN_LOCK) {
